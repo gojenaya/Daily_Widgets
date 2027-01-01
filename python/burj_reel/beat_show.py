@@ -24,12 +24,13 @@ from PIL import Image
 
 import dubai
 
-dubai.SH, dubai.HORIZON, dubai.FOCAL = 1920, 1010, 1700.0      # fill the whole frame
-dubai.ARC_R, dubai.RING_X, dubai.RING_R = 250.0, 292.0, 40.0  # and keep the fountain inside it
-dubai.WATER_GAIN = 0.19
+dubai.SH, dubai.HORIZON, dubai.FOCAL = 1920, 1080, 2150.0      # fill the whole frame with a tall tower
+dubai.SLIM = 0.8                                              # and a slender one
+dubai.ARC_R, dubai.RING_X, dubai.RING_R = 200.0, 228.0, 30.0  # the fountain fits inside the frame, across the tower's foot
+dubai.WATER_GAIN = 0.34
 dubai.REFLECT = 0.4                                           # only a hint of reflection in the lake
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from burj_beat import BAR, BEAT, DROP, FINALE, LAST, LENGTH, soundtrack  # noqa: E402
+from burj_beat import BAR, BEAT, DROP, FINALE, LAST, LENGTH, dance, soundtrack  # noqa: E402
 from dubai import BODY, GOLD, Burj, Fountain, Scene, rgb  # noqa: E402
 
 WHITE, ICE, ROSE, JADE = rgb("#FFF4DC"), rgb("#9AD8FF"), rgb("#FF497E"), rgb("#45F4DB")
@@ -41,22 +42,12 @@ class BeatScene(Scene):
     def __init__(self, seed):
         burj, lake = Burj(), Fountain()
         burj.count = (0.0, DROP)                                # 4, 3, 2, 1 on the facade
-        lake.modes = [(0, "idle"), (DROP, "wave"), (8, "sway"), (12, "shoot"), (16, "sway"), (20, "wave"),
-                      (FINALE, "shoot"), (LAST + 1, "idle")]
         super().__init__(burj, lake, seed)
         self.plan()
 
-    # the fountain kicks on every beat
+    # the fountain dances a different figure in each section (see burj_beat.dance)
     def jets(self):
-        v, lean, tint = super().jets()
-        t = self.t
-        if t < DROP:                                            # the lake stays dark until the countdown ends
-            return v * 0, lean, tint
-        if DROP <= t < LAST + 0.6:
-            v = v * (1 + (0.45 if t >= FINALE else 0.28) * math.exp(-((t % BEAT) / BEAT) * 5))
-        if LAST <= t < LAST + 0.35:
-            v = np.full_like(v, 135.0)
-        return v, lean, tint
+        return dance(self.t, self.arc, len(self.noz_i))
 
     def step(self, dt):
         t = self.t + dt
@@ -66,7 +57,7 @@ class BeatScene(Scene):
 
     # ── firing ──────────────────────────────────────────────────────────────
     def colour(self, col):
-        self.tint_to = (col * 0.65 + 0.35).astype(np.float32)
+        self.tint_to = (col * 0.35 + np.array((0.55, 0.75, 1.0)) * 0.65).astype(np.float32)   # a wash over the tower's own blue-white
 
     def volley(self, ters, col, elev=20, speed=250, n=3):
         for ter in ters:
@@ -90,12 +81,13 @@ class BeatScene(Scene):
             self.emit((ter[1], ter[0], ter[2]), vel, self.rng.uniform(1.6, 2.6, 3), col, 0.6, 1.0, 0.7)
 
     def swirl(self, p, col, flip):
-        """One puff of a ribbon of sparks that coils around the tower; p runs 0 (base) to 1 (tip)."""
-        a = math.tau * 2.5 * p + (math.pi if flip else 0)
-        r = 16 + 100 * (1 - p) ** 0.9
-        n = 12
-        self.emit((r * math.cos(a), p * self.top, r * math.sin(a)), self.rng.normal(0, 7, (n, 3)),
-                  self.rng.uniform(0.9, 2.2, n), col, 2.0, 0.2, 1.0)
+        """One shot of the opening: comets fired straight out of the tower, the firing point climbing it and
+        turning around it, so that two strands of shots draw a double helix; p runs 0 (base) to 1 (tip)."""
+        a = math.tau * 3 * p + (math.pi if flip else 0)
+        d = np.array([math.cos(a), 0.12, math.sin(a)])
+        n = 6
+        vel = d * (380 * (1 - 0.4 * p)) * self.rng.uniform(0.8, 1.0, (n, 1)) + self.rng.normal(0, 5, (n, 3))
+        self.emit((d[0] * 10, p * (self.top - 6), d[2] * 10), vel, self.rng.uniform(0.8, 1.1, n), col, 2.2, 0.08, 2.4, 1.0)
 
     def halo(self, y, col, size=1.0):
         """A horizontal ring of sparks opening out around the tower."""
@@ -123,16 +115,16 @@ class BeatScene(Scene):
             self.shell(when, pos, PALETTE[int(rng.integers(6))] if col is None else col,
                        kind or ("peony", "peony", "ring", "willow")[int(rng.integers(4))], size)
 
-        # bars 3-4: two ribbons coil up the tower, then a ring opens at the tip
+        # bars 3-4: the opening. Shots fly out of the tower in a double helix that climbs from base to tip
         self.at(DROP, self.colour, ROSE)
-        puffs = 192
-        for i in range(puffs):
-            when, p = DROP + 2 * BAR * i / puffs, i / (puffs - 1)
+        shots = 168
+        for i in range(shots):
+            when, p = DROP + 3.5 * i / shots, i / (shots - 1)
             self.at(when, self.swirl, p, ROSE, False)
-            self.at(when, self.swirl, p, GOLD, True)
-        for e in range(16):
+            self.at(when, self.swirl, p, ICE, True)
+        for e in range(14):
             self.at(DROP + e * BEAT / 2, self.sounds.append, (DROP + e * BEAT / 2, "pop", 0.4 + e * 0.03))
-        self.at(DROP + 2 * BAR, self.halo, self.top - 20, WHITE, 1.2)
+        self.at(DROP + 3.5, self.halo, self.top - 20, WHITE, 1.2)
         sky(DROP + BAR + BEAT), sky(DROP + BAR + 3 * BEAT)
         # bars 5-6: fans from every level on each beat, shells on the off-beats
         self.at(8, self.colour, WHITE)
@@ -140,13 +132,13 @@ class BeatScene(Scene):
             self.at(8 + b * BEAT, self.tree, WHITE if b % 2 == 0 else GOLD)
             if b % 2:
                 sky(8 + b * BEAT)
-        # bars 7-8: comets climb on the eighth notes while rings step up the tower on the beats
+        # bars 7-8: comets climb on the eighth notes while rings step down the tower on the beats
         self.at(12, self.colour, RED)
         for e in range(16):
             self.at(12 + e * BEAT / 2, self.volley, eighths[e % 8], RED if e < 8 else ROSE, 30, 270)
             if e % 2 == 0:
                 b = e // 2
-                self.at(12 + b * BEAT, self.halo, 60 + b * 95, ICE if b % 2 else WHITE, 1.25 - b * 0.07)
+                self.at(12 + b * BEAT, self.halo, 760 - b * 95, ICE if b % 2 else WHITE, 0.8 + b * 0.07)
             if e % 4 == 0:
                 sky(12 + e * BEAT / 2)
         # bars 9-10: the breakdown. Gold rain off the terraces, the facade strobing, slow willows

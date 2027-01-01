@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Burj Khalifa New Year show in ASCII, cut to the beat, with the Dubai Fountain.
 
-The music is generated here at 120 beats a minute, and every cue in the show
-is placed on its bars and beats: comets fire on the eighth notes, shells break
-on the beat, the fountain and the tower's lights pulse with the kick drum.
+The music is generated here at 120 beats a minute: a four-second countdown,
+then an anthem. Every cue is placed on its bars and beats: the opening fires
+out of the tower in a double helix, rings drop down it on the beat, shells
+break on the beat, and the fountain dances a different figure in each section.
 
     pip install numpy pillow          (and ffmpeg on your PATH)
     python burj_beat.py --export burj.mp4      # 1080x1920, 32 s, with sound
@@ -31,9 +32,54 @@ RIGHT = ((0.12, 0.011), (0.23, 0.025), (0.43, 0.043), (0.60, 0.057), (0.73, 0.06
 BANDS = (0.34, 0.49, 0.68, 0.83, 0.93)    # the darker mechanical floors of the drawing, here bands of light
 
 
+def dance(t, arc, n):
+    """The fountain's choreography: launch speed and sideways lean for every jet, and the colour of its
+    lights. The first `arc` jets stand along the long arc; the rest are the two rings."""
+    s = np.arange(arc) / (arc - 1)                             # position along the arc
+    out = np.abs(s - 0.5) * 2                                  # 0 in the middle, 1 at the ends
+    group = (np.arange(arc) // 6) % 2                          # jets move in sixes
+    beat, ph = int(t / BEAT), (t % BEAT) / BEAT
+    kick = math.exp(-ph * 5)
+    v, lean, ring = np.zeros(arc), np.zeros(arc), 0.0
+    tint = (0.75, 0.88, 1.0)
+    if t < DROP or t > LAST + 1.6:
+        pass                                                   # dark during the countdown and at the very end
+    elif t < 8:                                                # it opens from the middle, then all sway together
+        v = 78 * np.clip((t - DROP) / BAR * 1.3 - out + 0.15, 0, 1)
+        lean = np.full(arc, 0.45 * math.sin(math.tau * t / BAR))
+        ring = 35 + 35 * kick
+    elif t < 12:                                               # sixes trade places on every beat
+        v = np.where((group + beat) % 2 == 0, 62 + 62 * kick, 28.0)
+        ring, tint = (55 if beat % 2 else 90) * (0.5 + 0.5 * kick), (1.0, 0.95, 0.85)
+    elif t < 16:                                               # a shooter runs from the middle to both ends, every beat
+        v = 42 + 105 * np.exp(-((out - ph) / 0.11) ** 2)
+        ring, tint = 40 + 80 * kick, (1.0, 0.8, 0.8)
+    elif t < 20:                                               # the breakdown: a slow fan rolling along the arc
+        v = 72 + 14 * np.sin(math.tau * (s * 2 - t / (2 * BAR)))
+        lean = 0.55 * np.sin(math.tau * (t / (2 * BAR) + s))
+        ring, tint = 30.0, (1.0, 0.85, 0.6)
+    elif t < FINALE:                                           # tick-tock: the sixes cross, and swap on the beat
+        lean = 0.5 * np.where((group + beat) % 2 == 0, 1, -1) * (1 - 2 * math.exp(-ph * 7))
+        v = np.full(arc, 84.0)
+        ring, tint = 50 + 70 * kick, (0.7, 1.0, 0.9)
+    elif t < LAST:                                             # the finale: everything jumps, with shooters on top
+        v = 50 + 70 * kick + 60 * np.exp(-((out - ph) / 0.1) ** 2) + 25 * ((group + int(t / BEAT * 2)) % 2)
+        ring, tint = 60 + 80 * kick, (1.0, 0.95, 0.85)
+    elif t < LAST + 0.35:
+        v, ring = np.full(arc, 140.0), 140.0                   # the last hit: as high as it goes
+    else:
+        v, ring = np.full(arc, 24.0), 20.0
+    v = np.concatenate([v, np.full(n - arc, ring)])
+    lean = np.concatenate([lean, np.full(n - arc, 0.12)])      # the rings lean outwards a little
+    return v.astype(np.float32), lean.astype(np.float32), np.array(tint, np.float32)
+
+
 class BeatShow(Show):
     HORIZON_F, TOP_F = 0.72, 0.09          # leave a deep lake for the fountain
     REFLECT = 0.4                          # a hint of reflection, so the fountain reads clearly
+    LED_SIZES = (2, 1)                     # small countdown digits
+    PYRO_ON_TOWER = 0.3                    # the tower keeps its own lights behind the fireworks
+    SPARKLE = 0.035
 
     def __init__(self, w, h, countdown=4, seed=None):
         super().__init__(w, h, DROP, 7 if seed is None else seed)
@@ -87,33 +133,9 @@ class BeatShow(Show):
         self.noz_u = np.arange(len(x), dtype=np.float32) / len(x)
         self.drops = np.zeros((0, 9), np.float32)              # x, y, z, vx, vy, vz, r, g, b
 
-    def _mode(self):
-        t = self.t
-        for start, mode in ((LAST + 1, "idle"), (FINALE, "shoot"), (20, "wave"), (16, "sway"), (12, "shoot"), (8, "sway"), (DROP, "wave")):
-            if t >= start:
-                return mode
-        return "idle"
-
     def _fountain_step(self, dt):
-        t, rng, u = self.t, self.rng, self.noz_u
-        mode, n = self._mode(), len(self.noz_u)
-        if t < DROP:                                           # the lake stays dark until the countdown ends
-            return
-        lean = np.zeros(n, np.float32)
-        if mode == "idle":
-            v = 25 + 8 * np.sin(u * 20 + t * 2)
-        elif mode == "wave":
-            v = 35 + 60 * (0.5 + 0.5 * np.sin(math.tau * (u * 3 - t / BAR))) ** 2        # one wave per bar
-        elif mode == "sway":
-            v = np.full(n, 82.0)
-            lean = 0.42 * np.sin(math.tau * t / BAR + u * 9)                            # one sway per bar
-        else:
-            v = 45 + 20 * np.sin(u * 30 + t * 3)
-            v = v + 105 * np.exp(-((((u * 6 - t / BAR) % 1) - 0.5) / 0.12) ** 2)        # tall jets chase the bar
-        if DROP <= t < LAST + 0.6:                             # every jet kicks on the beat
-            v = v * (1 + (0.45 if t >= FINALE else 0.28) * math.exp(-((t % BEAT) / BEAT) * 5))
-        if LAST <= t < LAST + 0.35:
-            v = np.full(n, 135.0)                              # the last hit: everything, as high as it goes
+        rng = self.rng
+        v, lean, tint = dance(self.t, 90, len(self.noz))
         reps = 3
         nz = np.repeat(self.noz, reps, 0)
         vv = np.repeat(v, reps) * rng.uniform(0.9, 1.0, len(nz))
@@ -121,8 +143,8 @@ class BeatShow(Show):
         new = np.zeros((len(nz), 9), np.float32)
         new[:, 0], new[:, 2] = nz[:, 0], nz[:, 1]
         new[:, 3], new[:, 4], new[:, 5] = nz[:, 2] * ll * vv, vv, nz[:, 3] * ll * vv
-        new[:, 6:9] = {"idle": (0.55, 0.75, 1.0), "wave": (0.7, 0.85, 1.0), "sway": (1.0, 0.85, 0.6), "shoot": (1.0, 0.95, 0.85)}[mode]
-        D = np.vstack([self.drops, new])
+        new[:, 6:9] = tint
+        D = np.vstack([self.drops, new[vv > 1]])
         D[:, 4] -= 60.0 * dt
         D[:, 0:3] += D[:, 3:6] * dt
         self.drops = D[D[:, 1] > 0]
@@ -137,7 +159,7 @@ class BeatShow(Show):
         near = np.clip((1 / depth - 1 / 1160) / (1 / 1000 - 1 / 1160), -0.2, 1.2)
         foot = hz + (h - hz) * (0.30 + 0.20 * near)
         cols = np.rint(self.cx + D[:, 0] * kx / depth).astype(int)
-        rise = D[:, 1] * kx / ASPECT / depth
+        rise = D[:, 1] * kx / ASPECT / depth * 1.5             # drawn taller than life, so the figures read
         ok = (cols >= 0) & (cols < w)
         crest = 0.55 + 1.0 * np.clip(1 - np.abs(D[:, 4]) / 50, 0, 1)                    # crests catch the light
         lit = D[:, 6:9] * (0.045 * (0.8 + 0.5 * near) * crest)[:, None]
@@ -146,6 +168,8 @@ class BeatShow(Show):
         rows = np.clip(np.rint(foot + rise * 0.5).astype(int), 0, h - 1)                # and its mirror in the lake
         np.add.at(wet, (rows[ok], cols[ok]), lit[ok] * 0.12)
         img += np.minimum(wet, 1.1) + blur(wet) * 0.12
+        glint = (self.rng.random((h, w)) < 0.06) & ((self.light.sum(2) > 0.5) | (wet.sum(2) > 0.5))
+        img[glint] += 0.9                                      # sparks and spray catch the light
 
     # ── firing, with a sound logged for each ────────────────────────────────
     def burst(self, x, y, col, kind="sphere", size=1.0):
@@ -193,13 +217,11 @@ class BeatShow(Show):
                         self.rng.uniform(1.2, 2.0, n), col, 0.8, 1.5, 0.8)
 
     def swirl(self, p, col, flip):
-        """One puff of a ribbon of sparks that snakes up the tower in an S; p runs 0 (base) to 1 (tip)."""
-        rng, n = self.rng, 7
-        phase = math.tau * 2.5 * p + (math.pi if flip else 0)
-        x = self.cx + (0.17 * self.w * (1 - p) ** 0.8 + 2) * math.sin(phase)
-        y = self.base - p * (self.base - self.top)
-        front = 0.75 + 0.45 * math.cos(phase)                  # the near side of the coil is brighter
-        self._spawn(x, y, rng.normal(0, 1.6, n), rng.normal(0, 0.8, n), rng.uniform(0.9, 2.1, n), col, 2.0, 0.25, front)
+        """One shot of the opening: comets fired straight out of the tower, the firing point climbing it and
+        turning around it, so that two strands of shots draw a double helix; p runs 0 (base) to 1 (tip)."""
+        reach = math.sin(math.tau * 3 * p + (math.pi if flip else 0))
+        row = int(self.base - 1 - p * (self.base - self.top - 2))
+        self.comet(row, 1 if reach > 0 else -1, 6, (4 + 30 * abs(reach)) * (1 - 0.4 * p), col, 0.9, 2.2, 0.04)
 
     def halo(self, row, col, size=1.0):
         """A horizontal ring of sparks opening out around the tower, seen edge-on as a flat ellipse."""
@@ -212,7 +234,7 @@ class BeatShow(Show):
         self.sounds.append((self.t, "pop", 0.8))
 
     def colour(self, col):
-        self.tint_to = np.array(col) * 0.6 + 0.4
+        self.tint_to = np.array(col) * 0.3 + np.array((0.55, 0.75, 1.0)) * 0.7   # a wash over the tower's own blue-white
 
     # ── the show, written out bar by bar ────────────────────────────────────
     def _plan(self):
@@ -227,17 +249,20 @@ class BeatShow(Show):
             self.shell(when, x, y, col or palette[int(rng.integers(len(palette)))],
                        kind or ("sphere", "sphere", "ring", "willow")[int(rng.integers(4))], size)
 
-        # bars 3-4: the opening. Two ribbons of sparks coil up the tower in an S, crossing on every beat
+        # the countdown: a quiet pair of comets on each number
+        for c in range(1, int(DROP)):
+            self.at(c, self.volley, rows[::14], WHITE, (55,), 7)
+        # bars 3-4: the opening. Shots fly out of the tower in a double helix that climbs from base to tip
         self.at(DROP, self.colour, ROSE)
-        puffs = 192
-        for i in range(puffs):
-            when, p = DROP + 2 * BAR * i / puffs, i / (puffs - 1)
+        shots = 168
+        for i in range(shots):
+            when, p = DROP + 3.5 * i / shots, i / (shots - 1)
             self.at(when, self.swirl, p, ROSE, False)
-            self.at(when, self.swirl, p, GOLD, True)
-        for e in range(16):
+            self.at(when, self.swirl, p, ICE, True)
+        for e in range(14):
             self.at(DROP + e * BEAT / 2, self.sounds.append, (DROP + e * BEAT / 2, "pop", 0.4 + e * 0.03))
-        self.at(DROP + 2 * BAR, self.burst, cx, self.top, GOLD, "ring", 1.1)
-        self.at(DROP + 2 * BAR, self.halo, self.top + 2, WHITE, 1.2)
+        self.at(DROP + 3.5, self.burst, cx, self.top, GOLD, "ring", 1.1)
+        self.at(DROP + 3.5, self.halo, self.top + 2, WHITE, 1.2)
         sky(DROP + BAR + BEAT), sky(DROP + BAR + 3 * BEAT)
         # bars 5-6: a fir-tree fan from every level on each beat, shells on the off-beats
         self.at(8, self.colour, WHITE)
@@ -251,9 +276,9 @@ class BeatShow(Show):
             self.at(12 + e * BEAT / 2, self.volley, eighths[e % 8], RED if e < 8 else ROSE, (35,), 15, (-1 if e % 2 else 1,))
             if e % 4 == 0:
                 sky(12 + e * BEAT / 2, 1.1)
-            if e % 2 == 0:                                     # a ring around the tower on each beat, stepping upwards
+            if e % 2 == 0:                                     # a ring around the tower on each beat, stepping down from the tip
                 b = e // 2
-                self.at(12 + b * BEAT, self.halo, int(self.base - (b + 1) / 9 * self.span), ICE if b % 2 else WHITE, 1.25 - b * 0.07)
+                self.at(12 + b * BEAT, self.halo, int(self.top + 2 + b / 9 * self.span), ICE if b % 2 else WHITE, 0.8 + b * 0.07)
         # bars 9-10: the breakdown. Gold rain off the setbacks, the facade strobing, slow big shells
         self.at(16, self.colour, GOLD)
         for i in range(40):
@@ -299,11 +324,20 @@ class BeatShow(Show):
         self.trails = [r for r in self.trails if r[2] > t]
         on = DROP <= t < LAST + 0.5
         self.pulse = 1 + (0.7 * math.exp(-((t % BEAT) / BEAT) * 5) if on else 0)      # the facade kicks with the drum
+        if on:                                                 # and a band of light runs down it once a bar
+            self.pulse = self.pulse * (1 + 1.6 * np.exp(-((self.fmap - (t % BAR) / BAR * 1.2) / 0.05) ** 2))
         self._fountain_step(dt)
 
 
 # ── the music and the sound of the show ─────────────────────────────────────
+F3 = 174.61
+CHORDS = ((0, 4, 7), (-5, -1, 2), (-3, 0, 4), (-7, -3, 0))               # F, C, D minor, B flat: a bar each
+MELODY = ((4, 7, 4, 0, 4, 7, 9, 7), (2, 7, 2, -1, 2, 7, 11, 7), (4, 9, 4, 0, 4, 9, 12, 9), (5, 9, 5, 0, 5, 9, 7, 4))
+
+
 def soundtrack(sounds, seed=7, sr=44100):
+    """Four seconds of countdown (a drum and a bell on each number, a clock ticking, a long rise), then
+    an anthem in F at 120 beats a minute with a breakdown in the middle and a last hit at the end."""
     rng = np.random.default_rng(seed)
     n = int(LENGTH * sr)
     out = np.zeros((n, 2), np.float32)
@@ -325,60 +359,94 @@ def soundtrack(sounds, seed=7, sr=44100):
     def tone(length):
         return np.arange(int(length * sr)) / sr
 
-    # drums
+    def hz(semis):
+        return F3 * 2 ** (semis / 12)
+
+    def saw(f, tt, harmonics=7):
+        return sum(np.sin(math.tau * f * h * tt) / h for h in range(1, harmonics + 1))
+
     k = tone(0.32)
     kick = (np.sin(math.tau * (45 * k + 38 * (1 - np.exp(-k * 28)) / 28 * 2.4)) * np.exp(-k * 11)).astype(np.float32)
-    snare = noise(int(0.22 * sr), 900, 6000) * np.exp(-tone(0.22) * 20)
+    clap = noise(int(0.2 * sr), 1000, 7000) * np.exp(-tone(0.2) * 22)
     hat = noise(int(0.05 * sr), 6000, 14000) * np.exp(-tone(0.05) * 90)
+    openhat = noise(int(0.2 * sr), 5000, 13000) * np.exp(-tone(0.2) * 16)
     crash = noise(int(2.5 * sr), 3000, 12000) * np.exp(-tone(2.5) * 1.8)
-    beats = int(LENGTH / BEAT)
-    for b in range(beats):
-        at = b * BEAT
-        if at < DROP or at > LAST:
-            continue
-        calm = 16 <= at < 20                                   # the breakdown keeps only a heartbeat
-        if not calm or b % 4 == 0:
-            add(kick, at, 0.85)
-        if b % 2 == 1 and not calm:
-            add(snare, at, 0.32)
-        for e in range(4 if at >= FINALE else 2):
-            add(hat, at + e * BEAT / (4 if at >= FINALE else 2), 0.10 if e % 2 else 0.16, 0.6)
-    for at in (DROP, 12, 20, FINALE, LAST):
-        add(crash, at, 0.30)
-    for a, b in ((2.0, DROP), (22.0, FINALE), (29.0, LAST)):   # risers into each section
-        length = int((b - a) * sr)
-        ramp = np.linspace(0, 1, length) ** 2
-        add(noise(length, 1500, 9000) * ramp, a, 0.20)
+    d = tone(1.2)
+    drum = (np.sin(math.tau * (55 * d + 30 * (1 - np.exp(-d * 18)) / 18)) * np.exp(-d * 4)).astype(np.float32) \
+        + noise(len(d), 60, 900) * np.exp(-d * 9) * 0.5
+    b = tone(0.9)
 
-    # harmony: D minor, B flat, F, C; four seconds each, home again for the last hit
-    chords = [(146.83, 174.61, 220.0), (116.54, 146.83, 174.61), (174.61, 220.0, 261.63), (130.81, 164.81, 196.0)]
+    def bell(f):
+        return ((np.sin(math.tau * f * b) + 0.4 * np.sin(math.tau * f * 2.01 * b) + 0.2 * np.sin(math.tau * f * 3.02 * b))
+                * np.exp(-b * 5)).astype(np.float32)
+
+    # the countdown
+    for c in range(int(DROP)):
+        add(drum, c, 0.75)
+        add(bell(hz(24)), c, 0.22)                               # the same note on 4, 3, 2, 1 ...
+        for e in range(8 if c == DROP - 1 else 4):               # a clock, twice as fast in the last second
+            add(hat, c + e / (8 if c == DROP - 1 else 4), 0.10, 0.4 + 0.2 * (e % 2))
+    add(bell(hz(36)), DROP, 0.25)                                # ... and an octave up on zero
+    rise = t[:int(DROP * sr)]
+    sweep = np.sin(math.tau * (110 * rise + (880 - 110) / (2 * DROP) * rise ** 2)) * (rise / DROP) ** 3
+    add(sweep.astype(np.float32), 0, 0.10)
+    add(noise(len(rise), 1500, 9000) * (rise / DROP) ** 2, 0, 0.22)
+    add((np.sin(math.tau * hz(-24) * rise) * np.clip(rise, 0, 1)).astype(np.float32), 0, 0.16)
+
+    # the drums
+    for beat in range(int(DROP / BEAT), int(LAST / BEAT)):
+        at = beat * BEAT
+        calm, finale = 16 <= at < 20, at >= FINALE
+        if not calm:
+            add(kick, at, 0.85)
+            add(openhat, at + BEAT / 2, 0.11, 0.6)
+            if beat % 2 == 1:
+                add(clap, at, 0.30)
+        for e in range(4 if finale else 2):
+            add(hat, at + e * BEAT / (4 if finale else 2), 0.07 if e % 2 else 0.11, 0.6)
+    for i in range(24):                                          # a roll that doubles up, out of the breakdown
+        at = 18 + i / 8 if i < 8 else 19 + (i - 8) / 16
+        add(clap, at, 0.10 + 0.012 * i)
+    for at in (DROP, 8, 12, 20, FINALE, LAST):
+        add(crash, at, 0.28)
+    for a, z in ((18.0, 20.0), (22.0, FINALE), (29.0, LAST)):    # risers into each section
+        length = int((z - a) * sr)
+        add(noise(length, 1500, 9000) * np.linspace(0, 1, length) ** 2, a, 0.20)
+    add(kick, LAST, 1.0), add(drum, LAST, 0.8)
+
+    # harmony, bass and the tune
     music = np.zeros(n, np.float32)
-    for c in range(8):
-        start, end = c * 4.0, c * 4.0 + 4.0
-        notes = chords[c % 4]
-        if c == 7:
-            end = LAST
-        segs = [(start, end, notes)] + ([(LAST, LENGTH, chords[0])] if c == 7 else [])
-        for s0, s1, ns in segs:
-            i0, i1 = int(s0 * sr), min(n, int((s1 + 0.4) * sr))
-            lt = t[i0:i1] - s0
-            env = np.clip(lt / 0.6, 0, 1) * np.clip((s1 + 0.4 - s0 - lt) / 0.5, 0, 1)
-            pad = sum(np.sin(math.tau * f * d * lt) / hh for f in ns for d, hh in ((1, 1), (1.004, 1), (2, 3), (3, 6)))
-            music[i0:i1] += (pad * env * 0.045).astype(np.float32)
-            for e in range(int(round((s1 - s0) / (BEAT / 2)))):      # bass and a plucked line on the eighths
-                at = s0 + e * BEAT / 2
-                j = int(round(at * sr))
-                if at >= DROP and at < LAST:
-                    bt = tone(0.22)
-                    bass = (np.sin(math.tau * ns[0] / 2 * bt) + 0.3 * np.sin(math.tau * ns[0] * bt)) * np.exp(-bt * 9)
-                    music[j:j + len(bass)] += (bass[:n - j] * (0.16 if e % 2 == 0 else 0.10)).astype(np.float32)
-                if at >= 1.0:
-                    pt = tone(0.8)[:n - j]
-                    f = ns[(e * 2 + e // 4) % 3] * (4 if e % 4 == 2 else 2)
-                    music[j:j + len(pt)] += (np.sin(math.tau * f * pt) * np.exp(-pt * 6) * 0.05).astype(np.float32)
-    echo = int(0.375 * sr)                                    # a dotted-eighth echo, in time
+    pump = 1 - 0.55 * np.exp(-((t % BEAT) / BEAT) * 5)           # everything ducks under the kick
+    pump[(t >= 16) & (t < 20)] = 1.0
+    bars = int((LENGTH - DROP) / BAR)
+    for bar in range(bars):
+        s0 = DROP + bar * BAR
+        chord, tune = CHORDS[bar % 4], MELODY[bar % 4]
+        if s0 >= LAST:
+            chord, tune = CHORDS[0], None                        # home, and held
+        i0, i1 = int(s0 * sr), min(n, int((s0 + BAR + 0.3) * sr))
+        lt = t[i0:i1] - s0
+        env = np.clip(lt / 0.05, 0, 1) * np.clip((BAR + 0.3 - lt) / 0.3, 0, 1)
+        pad = sum(saw(hz(c + 12) * dt, lt, 5) for c in chord for dt in (0.997, 1.003))
+        music[i0:i1] += (pad * env * 0.020 * (1.4 if s0 >= FINALE else 1.0)).astype(np.float32)
+        calm = 16 <= s0 < 20
+        for e in range(8):
+            at = s0 + e * BEAT / 2
+            j = int(round(at * sr))
+            if s0 < LAST and not calm and e % 2 == 1:            # the bass answers the kick on the off-beats
+                bt = tone(0.24)[:n - j]
+                bass = (np.sin(math.tau * hz(chord[0] - 12) * bt) + 0.35 * saw(hz(chord[0] - 12), bt, 4)) * np.exp(-bt * 7)
+                music[j:j + len(bt)] += (bass * 0.15).astype(np.float32)
+            if tune is not None and s0 >= 8:                     # the tune comes in after the opening
+                pt = tone(0.7)[:n - j]
+                f = hz(tune[e] + 12)
+                note = saw(f, pt, 6) * np.exp(-pt * (5 if calm else 7))
+                if s0 >= FINALE:
+                    note = note + 0.6 * saw(f * 2, pt, 4) * np.exp(-pt * 8)   # an octave up for the finale
+                music[j:j + len(pt)] += (note * (0.050 if calm else 0.040)).astype(np.float32)
+    echo = int(0.375 * sr)                                       # a dotted-eighth echo, in time
     music[echo:] += music[:-echo] * 0.3
-    out += music[:, None]
+    out += (music * pump)[:, None]
 
     # the fireworks themselves, quieter than the drums they land on
     tt = tone(2.0)
@@ -392,7 +460,7 @@ def soundtrack(sounds, seed=7, sr=44100):
             if kind == "crackle" or size > 1.4:
                 c = noise(len(tt), 2500, 9000) * (rng.random(len(tt)) < 0.02) * np.exp(-tt * 1.6)
                 add(c.astype(np.float32), at + 0.3, 0.14, pan)
-    out *= (np.clip((LENGTH - t) / 1.6, 0, 1) * np.clip(t / 0.3, 0, 1))[:, None]
+    out *= (np.clip((LENGTH - t) / 1.6, 0, 1) * np.clip(t / 0.05, 0, 1))[:, None]
     return np.tanh(out * 1.15)
 
 

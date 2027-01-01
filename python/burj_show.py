@@ -53,6 +53,9 @@ def blur(a, passes=1):
 class Show:
     HORIZON_F, TOP_F = 0.86, 0.13     # where the waterline and the spire's tip sit, as fractions of the height
     REFLECT = 1.0                     # how strongly the lake mirrors the scene
+    LED_SIZES = (4, 3, 2, 1)          # sizes to try for the digits on the facade, largest first
+    PYRO_ON_TOWER = 1.0               # how much of the fireworks' light is drawn over the tower
+    SPARKLE = 0.0                     # share of facade cells glinting in any one frame
 
     def __init__(self, w, h, countdown=3, seed=None):
         self.w, self.h = w, h
@@ -323,7 +326,7 @@ class Show:
             text, pulse = self.year, 0.75 + 0.25 * math.sin(t * 10)
         else:
             return None, 0
-        for sy in (4, 3, 2, 1):
+        for sy in self.LED_SIZES:
             total = len(text) * 6 * sy
             y0 = self.base - int(self.span * 0.05) - total
             if y0 > self.top and self.right[y0] - self.left[y0] - 2 >= 6 * sy and total < self.span * 0.6:
@@ -365,15 +368,17 @@ class Show:
         led, pulse = self._led()
         if led is not None:
             facade = facade * 0.3 + led * pulse * 1.2
+        if self.SPARKLE and live:
+            facade = facade + (self.rng.random((h, w)) < self.SPARKLE) * self.mask * 1.8
         if t < self.strobe_until:
             facade = facade + (self.rng.random((h, w)) < 0.10) * self.mask * 1.6
         tcol = facade[..., None] * (self.tint if led is None else np.array(ICE) * 0.5 + 0.5)
         m = self.mask[..., None]
-        img = np.where(m, img * 0.15 + tcol + glow * 0.35 + haze * 0.4, img)
+        img = np.where(m, img * 0.15 + tcol + (glow * 0.35 + haze * 0.4) * self.PYRO_ON_TOWER, img)
         if math.sin(t * 4) > 0:
             img[self.top, self.cx] = (1.2, 0.1, 0.1)                   # aircraft light
 
-        img += self.light + glow * 0.22
+        img += (self.light + glow * 0.22) * np.where(m, self.PYRO_ON_TOWER, 1.0)
 
         # skyline in silhouette against the glow, fountain in front
         img = np.where(self.city[..., None], img * 0.10 + self.windows, img)

@@ -37,6 +37,7 @@ BANDS = (546, 422, 265, 141, 58)   # mechanical floors: bands of brighter light
 ARC_R, RING_X, RING_R = 330.0, 400.0, 55.0   # the fountain's arc and the ring at each end
 WATER_GAIN = 0.10             # how brightly the fountain is lit
 REFLECT = 1.0                 # how strongly the lake mirrors the scene
+SLIM = 1.0                    # the tower's width, as a share of the drawing's
 G_SPARK, G_WATER = 90.0, 60.0
 BG = np.array([4, 6, 14], np.float32) / 255
 
@@ -187,6 +188,7 @@ class Scene:
                 a = math.radians(-90 + 120 * k)
                 terraces.append((y, 0.0, 0.0, math.cos(a), math.sin(a), k, 0))
         pts, nrm = np.array(pts, np.float32), np.array(nrm, np.float32)
+        pts[:, :2] *= SLIM
         self.tw = np.stack([pts[:, 0], pts[:, 2], pts[:, 1]], 1)     # -> x, y (up), z
         self.tw_n = nrm
         self.tw_rand = rng.random(len(pts)).astype(np.float32)
@@ -194,6 +196,7 @@ class Scene:
         terraces.sort()
         self.terraces = np.array(terraces, np.float32)               # y, x, z, dx, dz, wing, tier
         self.terraces[:, 6] = np.arange(len(terraces))
+        self.terraces[:, 1:3] *= SLIM
 
     def _city(self, rng):
         pts, nrm, col = [], [], []
@@ -456,8 +459,8 @@ class Scene:
         digit = np.zeros((0, 3), np.float32)
         if t0 <= t < t1:                                             # the countdown, as an LED screen on the facade
             cells = [(i % 3, i // 3) for i, bit in enumerate(DIGITS[str(math.ceil(t1 - t))[-1]]) if bit == "1"]
-            digit = np.array([(-27 + cx * 18 + u, 400 - cy * 18 - v, -70) for cx, cy in cells
-                              for u in (3, 9, 15) for v in (3, 9, 15)], np.float32)
+            digit = np.array([(-15 + cx * 10 + u, 210 - cy * 10 - v, -70 * SLIM) for cx, cy in cells
+                              for u in (2, 5, 8) for v in (2, 5, 8)], np.float32)
         pulse = 1.6 - ((t - t0) % 1.0) if len(digit) else 0
         tip = np.array([[0, self.top + 3, 0]], np.float32)
         for mirror, buf, gain in ((False, above, 1.0), (True, below, 0.55)):
