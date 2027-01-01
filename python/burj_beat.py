@@ -135,7 +135,7 @@ class BeatShow(Show):
         depth = D[:, 2] + 1500.0
         kx = 0.355 * w * 1170 / 330                            # so that the arc and both rings fit the frame
         near = np.clip((1 / depth - 1 / 1160) / (1 / 1000 - 1 / 1160), -0.2, 1.2)
-        foot = hz + (h - hz) * (0.22 + 0.50 * near)
+        foot = hz + (h - hz) * (0.30 + 0.20 * near)
         cols = np.rint(self.cx + D[:, 0] * kx / depth).astype(int)
         rise = D[:, 1] * kx / ASPECT / depth
         ok = (cols >= 0) & (cols < w)
