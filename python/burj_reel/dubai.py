@@ -25,7 +25,9 @@ W, H = 1080, 1920            # the finished video
 SH = 1180                    # height of the scene; the editor sits below it
 HORIZON = 640                # screen row of the horizon
 FOCAL, CAM_DIST, CAM_H = 1250.0, 1500.0, 250.0
-BODY, TIERS = 600.0, 24      # the tower's stepped body ends here, the spire goes on
+BODY, STEPS = 600.0, 8       # each wing steps back eight times below this height; the spire goes on
+ARC_R, RING_X, RING_R = 330.0, 400.0, 55.0   # the fountain's arc and the ring at each end
+WATER_GAIN = 0.10             # how brightly the fountain is lit
 G_SPARK, G_WATER = 90.0, 60.0
 BG = np.array([4, 6, 14], np.float32) / 255
 
@@ -117,6 +119,7 @@ class Scene:
         self.events, self.n = [], 0
         self.cues = sorted(burj.cues, key=lambda c: c[0])
         self.strobe_until = 0.0
+        self.pulse = 1.0                                # extra facade brightness, for beats
         self.tint = np.array([0.55, 0.75, 1.0], np.float32)
         self.tint_to = self.tint.copy()
         self.next_shell = 1e9
@@ -128,51 +131,51 @@ class Scene:
         g = np.clip(np.arange(SH) / HORIZON, 0, 1)[:, None]
         self.sky = (BG * (1 - g) + np.array([0.035, 0.03, 0.075]) * g ** 2 + np.array([0.05, 0.028, 0.02]) * g ** 10)
         self.sky = np.repeat(self.sky[:, None, :], W, 1).astype(np.float32)
-        self.sky[HORIZON:] = self.sky[HORIZON - 1::-1][:SH - HORIZON] * 0.45 + np.array([0.004, 0.008, 0.02])   # the lake mirrors the sky
+        self.sky[HORIZON:] = self.sky[np.clip(HORIZON - 1 - np.arange(SH - HORIZON), 0, None)] * 0.45 + np.array([0.004, 0.008, 0.02])   # the lake mirrors the sky
 
-    # the tower: three wings 120 degrees apart that step back in a spiral
+    # the tower: a core with three wings 120 degrees apart. Each wing steps back eight times, and the
+    # wings take turns, so the shoulders climb around the building in a spiral until only the core is left.
     def _wing_len(self, y, k):
-        j = np.floor(y / BODY * TIERS + k / 3)
-        return 14 + 112 * np.clip(1 - j / TIERS, 0, 1) ** 1.15
+        j = np.floor(y / BODY * STEPS + k / 3)
+        return np.where(j >= STEPS, 0.0, 24 + 104 * (1 - j / STEPS))
 
     def _tower(self, rng):
-        pts, nrm, terraces = [], [], []
+        pts, nrm, glow, terraces = [], [], [], []
         for k in range(3):
             a = math.radians(-90 + 120 * k)
             d, p = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
             for y in np.arange(0, BODY, 2.4):
-                L, wv = self._wing_len(y, k), 11 + 16 * (1 - y / BODY)
-                for s in (-1, 1):                                   # the two long faces
+                L, wv = float(self._wing_len(y, k)), 21 - 7 * y / BODY
+                if L <= 0:
+                    continue
+                for s in (-1, 1):                                   # the two long faces, as vertical fins of light
                     for r in np.linspace(wv * 0.6, L - wv * 0.5, 7):
-                        pts.append((*(d * r + p * s * wv), y))
-                        nrm.append(tuple(p * s))
+                        pts.append((*(d * r + p * s * wv), y)), nrm.append(tuple(p * s)), glow.append(1.0)
                 for b in np.linspace(-1.2, 1.2, 6):                  # the rounded nose
                     n = d * math.cos(b) + p * math.sin(b)
-                    pts.append((*(d * (L - wv) + n * wv), y))
-                    nrm.append(tuple(n))
-            for j in range(1, TIERS):                                # terraces: the firing positions
-                y = (j - k / 3) / TIERS * BODY
-                if 8 < y < BODY:
-                    terraces.append((y, *(d * self._wing_len(y - 1, k)), *d, k, j))
-        for y in np.arange(BODY, self.top, 2.4):                     # the spire
-            r = 7 * (1 - (y - BODY) / (self.top - BODY)) + 0.8
-            for a in np.linspace(0, math.tau, 6, endpoint=False):
-                pts.append((r * math.cos(a), r * math.sin(a), y))
-                nrm.append((math.cos(a), math.sin(a)))
-        first_ledge = len(pts)
-        for ter in terraces:                                         # a rim of light on every terrace
-            y, x, z, dx, dz = ter[:5]
-            for b in np.linspace(-1.3, 1.3, 9):
-                n = np.array([dx, dz]) * math.cos(b) + np.array([-dz, dx]) * math.sin(b)
-                pts.append((x - dx * 12 + n[0] * 12, z - dz * 12 + n[1] * 12, y))
-                nrm.append(tuple(n))
+                    pts.append((*(d * (L - wv) + n * wv), y)), nrm.append(tuple(n)), glow.append(1.3)
+            for j in range(1, STEPS + 1):                            # each setback: a lit roof, and a firing position
+                y = (j - k / 3) / STEPS * BODY
+                lo, hi, wv = float(self._wing_len(y + 1, k)), float(self._wing_len(y - 1, k)), 21 - 7 * y / BODY
+                for r in np.arange(max(lo - wv, 6), hi, 3.5):
+                    for u in np.arange(-wv, wv + 0.1, 3.5):
+                        pts.append((*(d * r + p * u), y)), nrm.append((0.0, -1.0)), glow.append(2.6)
+                terraces.append((y, *(d * hi), *d, k, j))
+        for y in np.arange(0, self.top, 2.4):                        # the core, then the spire
+            r = 20 if y < BODY else (20 - 13 * (y - BODY) / 80 if y < BODY + 80 else 7 * (1 - (y - BODY - 80) / (self.top - BODY - 80)) + 0.8)
+            for a in np.linspace(0, math.tau, 10 if y < BODY + 80 else 5, endpoint=False):
+                pts.append((r * math.cos(a), r * math.sin(a), y)), nrm.append((math.cos(a), math.sin(a)))
+                glow.append(0.8 if y < BODY else 1.6)
+        for i, y in enumerate(np.arange(BODY + 12, self.top, 20)):   # firing positions all the way up the spire
+            for k in range(3):
+                a = math.radians(-90 + 120 * k)
+                terraces.append((y, 0.0, 0.0, math.cos(a), math.sin(a), k, STEPS + 1 + i))
         pts, nrm = np.array(pts, np.float32), np.array(nrm, np.float32)
         self.tw = np.stack([pts[:, 0], pts[:, 2], pts[:, 1]], 1)     # -> x, y (up), z
         self.tw_n = nrm
         self.tw_rand = rng.random(len(pts)).astype(np.float32)
-        band = (np.round(pts[:, 2] / 2.4) % 10 == 0) * 0.6           # brighter mechanical floors
-        self.tw_base = (0.5 + 0.5 * self.tw_rand + band).astype(np.float32)
-        self.tw_base[first_ledge:] = 3.2
+        band = (np.round(pts[:, 2] / 2.4) % 10 == 0) * 0.5           # brighter mechanical floors
+        self.tw_base = ((0.55 + 0.45 * self.tw_rand + band) * np.array(glow)).astype(np.float32)
         terraces.sort()
         self.terraces = np.array(terraces, np.float32)               # y, x, z, dx, dz, wing, tier
 
@@ -205,11 +208,11 @@ class Scene:
         n = self.fountain.jets
         arc = max(8, n - 48)
         a = np.linspace(math.radians(205), math.radians(335), arc)   # one long arc facing the camera
-        x, z = 330 * np.cos(a), -330 + 300 * np.sin(a) * 0.55
+        x, z = ARC_R * np.cos(a), -330 + ARC_R * 0.9 * np.sin(a) * 0.55
         tx, tz = -np.sin(a), np.cos(a) * 0.55
-        for cx in (-400, 400):                                       # and a ring at each end
+        for cx in (-RING_X, RING_X):                                       # and a ring at each end
             b = np.linspace(0, math.tau, 24, endpoint=False)
-            x, z = np.append(x, cx + 55 * np.cos(b)), np.append(z, -400 + 55 * np.sin(b))
+            x, z = np.append(x, cx + RING_R * np.cos(b)), np.append(z, -400 + RING_R * np.sin(b))
             tx, tz = np.append(tx, np.cos(b)), np.append(tz, np.sin(b))   # rings lean outwards
         norm = np.hypot(tx, tz)
         self.noz = np.stack([x, z, tx / norm, tz / norm], 1).astype(np.float32)
@@ -300,13 +303,13 @@ class Scene:
     def cue_spiral(self, t0, col):
         for p in range(3):
             for ter in self.terraces:
-                if (int(ter[6]) + p) % 3 == int(ter[5]):             # one wing per tier, turning as it climbs
+                if (int(ter[6]) + p) % 3 == int(ter[5]) and ter[0] < BODY:             # one wing per tier, turning as it climbs
                     self.at(t0 + p * 0.9 + 1.3 * ter[0] / BODY, self.comet, ter, 32, 270, col, 1.4, 5)
 
     def cue_fans(self, t0, col):
         for ter in self.terraces:
             for elev in (8, 34, 60):
-                self.at(t0, self.comet, ter, elev, 130 + 190 * (1 - ter[0] / BODY), col, 1.4, 2)
+                self.at(t0, self.comet, ter, elev, 130 + 190 * max(0.15, 1 - ter[0] / BODY), col, 1.4, 2)
 
     def cue_waterfall(self, t0, col):
         def pour():
@@ -431,7 +434,7 @@ class Scene:
         fill = 1.0 if t >= t1 else (0.12 if t < t0 else 0.12 + 0.88 * (t - t0) / (t1 - t0))
         lit = np.clip((fill * self.top * 1.05 - y) / 40, 0.10, 1)
         wave = 0.6 + 0.4 * np.sin(y / 38 - t * 3.2)
-        b = self.tw_base * wave * lit
+        b = self.tw_base * wave * lit * self.pulse
         if t < self.strobe_until:
             b = b + (rng.random(len(b)) < 0.03) * 9
         digit = np.zeros((0, 3), np.float32)
@@ -445,13 +448,13 @@ class Scene:
             xs, ys, cs = [], [], []
             sx, sy, ds, c, s = self.project(self.tw, mirror)
             facing = np.clip(-(self.tw_n[:, 0] * s + self.tw_n[:, 1] * c) * 0.9 + 0.35, 0.12, 1)   # faces turned to us are brighter
-            xs.append(sx), ys.append(sy), cs.append((b * facing * ds * 0.46 * gain)[:, None] * self.tint)
+            xs.append(sx), ys.append(sy), cs.append((b * facing * ds * 0.58 * gain)[:, None] * self.tint)
             sx, sy, ds, c, s = self.project(self.city, mirror)
             facing = np.clip(-(self.city_n[:, 0] * s + self.city_n[:, 1] * c), 0, 1) * 0.9 + 0.1
             xs.append(sx), ys.append(sy), cs.append(self.city_col * (facing * np.minimum(ds, 3) * 0.32 * gain)[:, None])
             Q = self.water
             sx, sy, ds, _, _ = self.project(Q, mirror)
-            xs.append(sx), ys.append(sy), cs.append(Q[:, 6:9] * (Q[:, 9] * ds * 0.10 * gain)[:, None])
+            xs.append(sx), ys.append(sy), cs.append(Q[:, 6:9] * (Q[:, 9] * ds * WATER_GAIN * gain)[:, None])
             sx, sy, ds, _, _ = self.project(tip, mirror)
             xs.append(sx), ys.append(sy), cs.append(np.array([[6.0, 0.4, 0.3]], np.float32) * (math.sin(t * 4) > 0) * gain)
             if len(digit):

@@ -33,7 +33,6 @@ class BeatShow(Show):
         super().__init__(w, h, DROP, 7 if seed is None else seed)
         self.fountain = []                 # the simple jets of the base scene are replaced below
         self.sounds = []                   # (time, kind, size) for the soundtrack
-        self.drops = np.zeros((0, 8), np.float32)       # x, height, depth, vx, vy, r, g, b
         self.trails = []                   # rockets on their way up
         self._jets()
         self._plan()
@@ -44,18 +43,20 @@ class BeatShow(Show):
     def overlay(self):
         return {}
 
-    # ── the fountain: an arc of jets bulging towards us, a ring at each end ──
+    # ── the fountain, simulated in metres and drawn in perspective: a long arc of jets bulging
+    #    towards us across the lake, with a ring of jets at each end ─────────────────────────────
     def _jets(self):
-        w = self.w
-        a = np.linspace(math.radians(200), math.radians(340), 44)
-        x, z = self.cx + 0.40 * w * np.cos(a), 0.22 - 0.62 * np.sin(a)
-        lean = -np.sin(a)
-        for side in (-1, 1):
-            b = np.linspace(0, math.tau, 10, endpoint=False)
-            x, z = np.append(x, self.cx + side * 0.43 * w + 0.045 * w * np.cos(b)), np.append(z, 0.30 + 0.13 * np.sin(b))
-            lean = np.append(lean, np.cos(b))
-        self.noz = np.stack([x, z, lean], 1).astype(np.float32)
+        a = np.linspace(math.radians(205), math.radians(335), 90)
+        x, z = 330 * np.cos(a), -330 + 300 * np.sin(a) * 0.55
+        tx, tz = -np.sin(a), np.cos(a) * 0.55
+        for cx in (-400, 400):
+            b = np.linspace(0, math.tau, 24, endpoint=False)
+            x, z = np.append(x, cx + 55 * np.cos(b)), np.append(z, -400 + 55 * np.sin(b))
+            tx, tz = np.append(tx, np.cos(b)), np.append(tz, np.sin(b))
+        norm = np.hypot(tx, tz)
+        self.noz = np.stack([x, z, tx / norm, tz / norm], 1).astype(np.float32)
         self.noz_u = np.arange(len(x), dtype=np.float32) / len(x)
+        self.drops = np.zeros((0, 9), np.float32)              # x, y, z, vx, vy, vz, r, g, b
 
     def _mode(self):
         t = self.t
@@ -65,37 +66,34 @@ class BeatShow(Show):
         return "idle"
 
     def _fountain_step(self, dt):
-        t, h, rng, u = self.t, self.h, self.rng, self.noz_u
-        mode = self._mode()
-        g = h * 0.5                                            # rows / s^2
-        lean = np.zeros(len(u), np.float32)
+        t, rng, u = self.t, self.rng, self.noz_u
+        mode, n = self._mode(), len(self.noz_u)
+        lean = np.zeros(n, np.float32)
         if mode == "idle":
-            top = 0.035 + 0.01 * np.sin(u * 20 + t * 2)
+            v = 25 + 8 * np.sin(u * 20 + t * 2)
         elif mode == "wave":
-            top = 0.05 + 0.10 * (0.5 + 0.5 * np.sin(math.tau * (u * 3 - t / BAR))) ** 2      # one wave per bar
+            v = 35 + 60 * (0.5 + 0.5 * np.sin(math.tau * (u * 3 - t / BAR))) ** 2        # one wave per bar
         elif mode == "sway":
-            top = np.full(len(u), 0.12)
-            lean = 0.5 * np.sin(math.tau * t / BAR + u * 9)                                 # one sway per bar
+            v = np.full(n, 82.0)
+            lean = 0.42 * np.sin(math.tau * t / BAR + u * 9)                            # one sway per bar
         else:
-            top = 0.07 + 0.03 * np.sin(u * 30 + t * 3)
-            top = top + 0.16 * np.exp(-((((u * 4 - t / BAR) % 1) - 0.5) / 0.13) ** 2)      # tall jets chase the bar
+            v = 45 + 20 * np.sin(u * 30 + t * 3)
+            v = v + 105 * np.exp(-((((u * 6 - t / BAR) % 1) - 0.5) / 0.12) ** 2)        # tall jets chase the bar
         if DROP <= t < LAST + 0.6:                             # every jet kicks on the beat
-            top = top * (1 + (0.9 if t >= FINALE else 0.55) * math.exp(-((t % BEAT) / BEAT) * 5))
+            v = v * (1 + (0.45 if t >= FINALE else 0.28) * math.exp(-((t % BEAT) / BEAT) * 5))
         if LAST <= t < LAST + 0.35:
-            top = np.full(len(u), 0.30)                        # the last hit: everything, as high as it goes
-        v = np.sqrt(2 * g * top * h)
-        reps = 2
+            v = np.full(n, 135.0)                              # the last hit: everything, as high as it goes
+        reps = 3
         nz = np.repeat(self.noz, reps, 0)
         vv = np.repeat(v, reps) * rng.uniform(0.9, 1.0, len(nz))
-        ll = np.repeat(lean, reps) * nz[:, 2] + rng.normal(0, 0.03, len(nz))
-        new = np.zeros((len(nz), 8), np.float32)
+        ll = np.repeat(lean, reps) + rng.normal(0, 0.035, len(nz))
+        new = np.zeros((len(nz), 9), np.float32)
         new[:, 0], new[:, 2] = nz[:, 0], nz[:, 1]
-        new[:, 3], new[:, 4] = ll * vv * ASPECT * 0.6, vv
-        new[:, 5:8] = {"idle": (0.5, 0.7, 1.0), "wave": (0.6, 0.8, 1.0), "sway": (1.0, 0.82, 0.55), "shoot": (1.0, 0.95, 0.85)}[mode]
+        new[:, 3], new[:, 4], new[:, 5] = nz[:, 2] * ll * vv, vv, nz[:, 3] * ll * vv
+        new[:, 6:9] = {"idle": (0.55, 0.75, 1.0), "wave": (0.7, 0.85, 1.0), "sway": (1.0, 0.85, 0.6), "shoot": (1.0, 0.95, 0.85)}[mode]
         D = np.vstack([self.drops, new])
-        D[:, 4] -= g * dt
-        D[:, 0] += D[:, 3] * dt
-        D[:, 1] += D[:, 4] * dt
+        D[:, 4] -= 60.0 * dt
+        D[:, 0:3] += D[:, 3:6] * dt
         self.drops = D[D[:, 1] > 0]
 
     def _foreground(self, img):
@@ -103,15 +101,20 @@ class BeatShow(Show):
         if not len(D):
             return
         wet = np.zeros_like(img)
-        k = 0.55 + 0.6 * D[:, 2]                               # nearer jets are drawn bigger
-        foot = hz + 1 + D[:, 2] * (h - hz - 3) * 0.62
-        cols = np.clip(np.rint(D[:, 0]).astype(int), 0, w - 1)
-        rows = np.clip(np.rint(foot - D[:, 1] * k).astype(int), 0, h - 1)
-        np.add.at(wet, (rows, cols), D[:, 5:8] * (0.12 * k * (0.5 + 1.0 * np.clip(1 - np.abs(D[:, 4]) / (h * 0.25), 0, 1)))[:, None])   # crests catch the light
-        ripple = np.rint(np.sin(D[:, 1] * 0.9 + self.t * 3)).astype(int)
-        rows = np.clip(np.rint(foot + D[:, 1] * k * 0.45).astype(int), 0, h - 1)
-        np.add.at(wet, (rows, np.clip(cols + ripple, 0, w - 1)), D[:, 5:8] * (0.03 * k)[:, None])
-        img += np.minimum(wet, 1.2) + blur(wet) * 0.15
+        depth = D[:, 2] + 1500.0
+        kx = 0.355 * w * 1170 / 330                            # so that the arc and both rings fit the frame
+        near = np.clip((1 / depth - 1 / 1160) / (1 / 1000 - 1 / 1160), -0.2, 1.2)
+        foot = hz + (h - hz) * (0.22 + 0.50 * near)
+        cols = np.rint(self.cx + D[:, 0] * kx / depth).astype(int)
+        rise = D[:, 1] * kx / ASPECT / depth
+        ok = (cols >= 0) & (cols < w)
+        crest = 0.55 + 1.0 * np.clip(1 - np.abs(D[:, 4]) / 50, 0, 1)                    # crests catch the light
+        lit = D[:, 6:9] * (0.045 * (0.8 + 0.5 * near) * crest)[:, None]
+        rows = np.clip(np.rint(foot - rise).astype(int), 0, h - 1)
+        np.add.at(wet, (rows[ok], cols[ok]), lit[ok])
+        rows = np.clip(np.rint(foot + rise * 0.5).astype(int), 0, h - 1)                # and its mirror in the lake
+        np.add.at(wet, (rows[ok], cols[ok]), lit[ok] * 0.3)
+        img += np.minimum(wet, 1.1) + blur(wet) * 0.12
 
     # ── firing, with a sound logged for each ────────────────────────────────
     def burst(self, x, y, col, kind="sphere", size=1.0):
@@ -158,6 +161,25 @@ class BeatShow(Show):
             self._spawn(x, rows, side * self.rng.uniform(0.5, 4, n) * ASPECT, self.rng.uniform(-1, 1, n),
                         self.rng.uniform(1.2, 2.0, n), col, 0.8, 1.5, 0.8)
 
+    def swirl(self, p, col, flip):
+        """One puff of a ribbon of sparks that snakes up the tower in an S; p runs 0 (base) to 1 (tip)."""
+        rng, n = self.rng, 7
+        phase = math.tau * 2.5 * p + (math.pi if flip else 0)
+        x = self.cx + (0.17 * self.w * (1 - p) ** 0.8 + 2) * math.sin(phase)
+        y = self.base - p * (self.base - self.top)
+        front = 0.75 + 0.45 * math.cos(phase)                  # the near side of the coil is brighter
+        self._spawn(x, y, rng.normal(0, 1.6, n), rng.normal(0, 0.8, n), rng.uniform(0.9, 2.1, n), col, 2.0, 0.25, front)
+
+    def halo(self, row, col, size=1.0):
+        """A horizontal ring of sparks opening out around the tower, seen edge-on as a flat ellipse."""
+        rng, n = self.rng, 110
+        a = np.linspace(0, math.tau, n, endpoint=False) + rng.uniform(0, 0.1)
+        sp = 9.5 * self.k * size * rng.uniform(0.94, 1.0, n)
+        near = 0.7 + 0.5 * np.sin(a)                           # the half of the ring nearer to us
+        self._spawn(self.cx, row, np.cos(a) * sp * ASPECT, np.sin(a) * sp * 0.2, rng.uniform(1.0, 1.5, n),
+                    col, 1.6, 0.18, near)
+        self.sounds.append((self.t, "pop", 0.8))
+
     def colour(self, col):
         self.tint_to = np.array(col) * 0.6 + 0.4
 
@@ -174,13 +196,18 @@ class BeatShow(Show):
             self.shell(when, x, y, col or palette[int(rng.integers(len(palette)))],
                        kind or ("sphere", "sphere", "ring", "willow")[int(rng.integers(4))], size)
 
-        # bars 3-4: comets race up the tower on the eighth notes, a ring at the tip on the next downbeat
-        for bar, col in ((DROP, GOLD), (DROP + BAR, ICE)):
-            self.at(bar, self.colour, col)
-            for e in range(8):
-                self.at(bar + e * BEAT / 2, self.volley, eighths[e], col)
-            self.at(bar + BAR, self.burst, cx, self.top, col, "ring", 1.1)
-            sky(bar + BEAT), sky(bar + 3 * BEAT)
+        # bars 3-4: the opening. Two ribbons of sparks coil up the tower in an S, crossing on every beat
+        self.at(DROP, self.colour, ROSE)
+        puffs = 192
+        for i in range(puffs):
+            when, p = DROP + 2 * BAR * i / puffs, i / (puffs - 1)
+            self.at(when, self.swirl, p, ROSE, False)
+            self.at(when, self.swirl, p, GOLD, True)
+        for e in range(16):
+            self.at(DROP + e * BEAT / 2, self.sounds.append, (DROP + e * BEAT / 2, "pop", 0.4 + e * 0.03))
+        self.at(DROP + 2 * BAR, self.burst, cx, self.top, GOLD, "ring", 1.1)
+        self.at(DROP + 2 * BAR, self.halo, self.top + 2, WHITE, 1.2)
+        sky(DROP + BAR + BEAT), sky(DROP + BAR + 3 * BEAT)
         # bars 5-6: a fir-tree fan from every level on each beat, shells on the off-beats
         self.at(8, self.colour, WHITE)
         for b in range(8):
@@ -193,6 +220,9 @@ class BeatShow(Show):
             self.at(12 + e * BEAT / 2, self.volley, eighths[e % 8], RED if e < 8 else ROSE, (35,), 15, (-1 if e % 2 else 1,))
             if e % 4 == 0:
                 sky(12 + e * BEAT / 2, 1.1)
+            if e % 2 == 0:                                     # a ring around the tower on each beat, stepping upwards
+                b = e // 2
+                self.at(12 + b * BEAT, self.halo, int(self.base - (b + 1) / 9 * self.span), ICE if b % 2 else WHITE, 1.25 - b * 0.07)
         # bars 9-10: the breakdown. Gold rain off the setbacks, the facade strobing, slow big shells
         self.at(16, self.colour, GOLD)
         for i in range(40):
@@ -205,6 +235,7 @@ class BeatShow(Show):
         for b in range(8):
             self.at(20 + b * BEAT, self.crown, GREEN if b % 2 == 0 else GOLD)
             sky(20 + b * BEAT + BEAT / 2, 1.0)
+            self.at(20 + b * BEAT, self.halo, self.top + 2 + (b % 2) * int(self.span * 0.12), WHITE if b % 2 == 0 else JADE, 1.0 + (b % 2) * 0.4)
         # bars 13-15: the finale, everything on every beat
         self.at(FINALE, setattr, self, "strobe_until", LAST)
         for b in range(12):
@@ -213,6 +244,7 @@ class BeatShow(Show):
             self.at(t, self.tree, GOLD if b % 2 == 0 else WHITE)
             self.at(t, self.crown, palette[(b + 1) % 6])
             sky(t, 1.2), sky(t + BEAT / 2, 1.0)
+            self.at(t, self.halo, int(self.top + 2 + (b % 4) / 4 * self.span * 0.7), palette[(b + 3) % 6], 1.3)
             for e in range(2):
                 self.at(t + e * BEAT / 2, self.volley, eighths[(b * 2 + e) % 8], GOLD)
         # bar 16: one last hit, then gold willows hanging in the quiet
@@ -222,6 +254,8 @@ class BeatShow(Show):
         for dx in (-0.36, -0.2, 0.0, 0.2, 0.36):
             self.shell(LAST, cx + dx * w, h * (0.13 + abs(dx) * 0.35), GOLD, "willow", 1.7)
         self.shell(LAST, cx, h * 0.05, WHITE, "ring", 1.6)
+        for f in (0.05, 0.3, 0.55):
+            self.at(LAST, self.halo, int(self.top + f * self.span), WHITE, 1.5)
 
     def _direct(self, dt):
         t = self.t

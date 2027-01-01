@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""The Burj Khalifa show as points of light, full frame, cut to the beat.
+
+Same scene as dubai.py (tower, skyline, fountain, lake), without the editor
+panel and with the show written against the 120 bpm soundtrack: the opening
+ribbons coil up the tower, rings open around it, and every shell breaks on a
+beat.
+
+    pip install numpy pillow          (and ffmpeg on your PATH)
+    python beat_show.py               # writes Burj_Beat.mp4, 1080x1920, 32 s
+    python beat_show.py --preview 7   # one frame, as preview.png
+"""
+import argparse
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import wave
+
+import numpy as np
+from PIL import Image
+
+import dubai
+
+dubai.SH, dubai.HORIZON, dubai.FOCAL = 1920, 940, 1700.0      # fill the whole frame
+dubai.ARC_R, dubai.RING_X, dubai.RING_R = 250.0, 292.0, 40.0  # and keep the fountain inside it
+dubai.WATER_GAIN = 0.19
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from burj_beat import BAR, BEAT, DROP, FINALE, LAST, LENGTH, soundtrack  # noqa: E402
+from dubai import BODY, GOLD, Burj, Fountain, Scene, rgb  # noqa: E402
+
+WHITE, ICE, ROSE, JADE = rgb("#FFF4DC"), rgb("#9AD8FF"), rgb("#FF497E"), rgb("#45F4DB")
+RED, GREEN, VIOLET = rgb("#FF3B30"), rgb("#34E27A"), rgb("#B388FF")
+PALETTE = (GOLD, ROSE, JADE, ICE, VIOLET, WHITE)
+
+
+class BeatScene(Scene):
+    def __init__(self, seed):
+        burj, lake = Burj(), Fountain()
+        burj.count = (0.0, DROP)                                # 4, 3, 2, 1 on the facade
+        lake.modes = [(0, "idle"), (1, "wave"), (8, "sway"), (12, "shoot"), (16, "sway"), (20, "wave"),
+                      (FINALE, "shoot"), (LAST + 1, "idle")]
+        super().__init__(burj, lake, seed)
+        self.plan()
+
+    # the fountain kicks on every beat
+    def jets(self):
+        v, lean, tint = super().jets()
+        t = self.t
+        if DROP <= t < LAST + 0.6:
+            v = v * (1 + (0.45 if t >= FINALE else 0.28) * math.exp(-((t % BEAT) / BEAT) * 5))
+        if LAST <= t < LAST + 0.35:
+            v = np.full_like(v, 135.0)
+        return v, lean, tint
+
+    def step(self, dt):
+        t = self.t + dt
+        on = DROP <= t < LAST + 0.5
+        self.pulse = 1 + (0.8 * math.exp(-((t % BEAT) / BEAT) * 5) if on else 0)
+        super().step(dt)
+
+    # ── firing ──────────────────────────────────────────────────────────────
+    def colour(self, col):
+        self.tint_to = (col * 0.65 + 0.35).astype(np.float32)
+
+    def volley(self, ters, col, elev=20, speed=250, n=3):
+        for ter in ters:
+            self.comet(ter, elev, speed, col, 1.3, n)
+
+    def tree(self, col):
+        for ter in self.terraces:
+            for elev in (8, 34, 60):
+                self.comet(ter, elev, 130 + 190 * max(0.15, 1 - ter[0] / BODY), col, 1.4, 2)
+
+    def crown(self, col):
+        for y in (BODY + 40, BODY + 130, self.top - 8):
+            for az in np.linspace(0, math.tau, 14, endpoint=False):
+                for elev in (20, 48, 72):
+                    self.comet(np.array([y, 0, 0, math.cos(az), math.sin(az)]), elev, 330, col, 1.6, 1)
+
+    def pour(self, col):
+        for ter in self.terraces[::2]:
+            vel = np.stack([ter[3] * self.rng.uniform(5, 40, 3), self.rng.uniform(-10, 10, 3),
+                            ter[4] * self.rng.uniform(5, 40, 3)], 1)
+            self.emit((ter[1], ter[0], ter[2]), vel, self.rng.uniform(1.6, 2.6, 3), col, 0.6, 1.0, 0.7)
+
+    def swirl(self, p, col, flip):
+        """One puff of a ribbon of sparks that coils around the tower; p runs 0 (base) to 1 (tip)."""
+        a = math.tau * 2.5 * p + (math.pi if flip else 0)
+        r = 22 + 135 * (1 - p) ** 0.9
+        n = 12
+        self.emit((r * math.cos(a), p * self.top, r * math.sin(a)), self.rng.normal(0, 7, (n, 3)),
+                  self.rng.uniform(0.9, 2.2, n), col, 2.0, 0.2, 1.0)
+
+    def halo(self, y, col, size=1.0):
+        """A horizontal ring of sparks opening out around the tower."""
+        n = 220
+        a = np.linspace(0, math.tau, n, endpoint=False) + self.rng.uniform(0, 0.1)
+        sp = 230 * size * self.rng.uniform(0.95, 1.0, n)
+        vel = np.stack([np.cos(a) * sp, self.rng.uniform(-4, 10, n), np.sin(a) * sp], 1)
+        self.emit((0, y, 0), vel, self.rng.uniform(1.1, 1.6, n), col, 1.6, 0.15, 1.0, 0.2)
+        self.sounds.append((self.t, "pop", 0.8))
+
+    def shell(self, when, pos, col, kind="peony", size=1.5):
+        """A rocket that leaves early so that it breaks exactly at `when`."""
+        rise = 0.75
+        self.at(when - rise, self.emit, (pos[0], 0, pos[2]), (0, pos[1] / rise, 0), rise, (1.0, 0.8, 0.5), 0, 0, 1.2, 1.0)
+        self.at(when, self.burst, pos, col, kind, size)
+
+    # ── the show, bar by bar ────────────────────────────────────────────────
+    def plan(self):
+        rng = self.rng
+        eighths = np.array_split(self.terraces, 8)               # the tower in eight slices, base to tip
+
+        def sky(when, size=1.6, col=None, kind=None):
+            a, r = rng.uniform(0, math.tau), rng.uniform(170, 330)
+            pos = (r * math.cos(a), rng.uniform(430, 920), r * math.sin(a) * 0.6)
+            self.shell(when, pos, PALETTE[int(rng.integers(6))] if col is None else col,
+                       kind or ("peony", "peony", "ring", "willow")[int(rng.integers(4))], size)
+
+        # bars 3-4: two ribbons coil up the tower, then a ring opens at the tip
+        self.at(DROP, self.colour, ROSE)
+        puffs = 192
+        for i in range(puffs):
+            when, p = DROP + 2 * BAR * i / puffs, i / (puffs - 1)
+            self.at(when, self.swirl, p, ROSE, False)
+            self.at(when, self.swirl, p, GOLD, True)
+        for e in range(16):
+            self.at(DROP + e * BEAT / 2, self.sounds.append, (DROP + e * BEAT / 2, "pop", 0.4 + e * 0.03))
+        self.at(DROP + 2 * BAR, self.halo, self.top - 20, WHITE, 1.2)
+        sky(DROP + BAR + BEAT), sky(DROP + BAR + 3 * BEAT)
+        # bars 5-6: fans from every level on each beat, shells on the off-beats
+        self.at(8, self.colour, WHITE)
+        for b in range(8):
+            self.at(8 + b * BEAT, self.tree, WHITE if b % 2 == 0 else GOLD)
+            if b % 2:
+                sky(8 + b * BEAT)
+        # bars 7-8: comets climb on the eighth notes while rings step up the tower on the beats
+        self.at(12, self.colour, RED)
+        for e in range(16):
+            self.at(12 + e * BEAT / 2, self.volley, eighths[e % 8], RED if e < 8 else ROSE, 30, 270)
+            if e % 2 == 0:
+                b = e // 2
+                self.at(12 + b * BEAT, self.halo, 60 + b * 95, ICE if b % 2 else WHITE, 1.25 - b * 0.07)
+            if e % 4 == 0:
+                sky(12 + e * BEAT / 2)
+        # bars 9-10: the breakdown. Gold rain off the terraces, the facade strobing, slow willows
+        self.at(16, self.colour, GOLD)
+        for i in range(44):
+            self.at(16 + i * 0.085, self.pour, GOLD)
+        self.at(16, setattr, self, "strobe_until", 19.6)
+        for b in range(4):
+            sky(16 + b * 2 * BEAT, 2.1, GOLD, "willow")
+        # bars 11-12: the crown: a fan from the spire and a ring around it on every beat
+        self.at(20, self.colour, GREEN)
+        for b in range(8):
+            self.at(20 + b * BEAT, self.crown, GREEN if b % 2 == 0 else GOLD)
+            self.at(20 + b * BEAT, self.halo, self.top - 30 - (b % 2) * 130, WHITE if b % 2 == 0 else JADE, 1.0 + (b % 2) * 0.4)
+            sky(20 + b * BEAT + BEAT / 2, 1.4)
+        # bars 13-15: the finale, everything on every beat
+        self.at(FINALE, setattr, self, "strobe_until", LAST)
+        for b in range(12):
+            t = FINALE + b * BEAT
+            self.at(t, self.colour, PALETTE[b % 6])
+            self.at(t, self.tree, GOLD if b % 2 == 0 else WHITE)
+            if b % 2 == 0:
+                self.at(t, self.crown, PALETTE[(b + 1) % 6])
+            self.at(t, self.halo, 120 + (b % 4) * 170, PALETTE[(b + 3) % 6], 1.3)
+            sky(t, 1.8), sky(t + BEAT / 2, 1.5)
+        # bar 16: one last hit, then gold willows hanging in the quiet
+        self.at(LAST, self.colour, GOLD)
+        self.at(LAST, self.tree, WHITE)
+        self.at(LAST, self.crown, GOLD)
+        for x in (-330, -170, 0, 170, 330):
+            self.shell(LAST, (x, 880 - abs(x) * 0.9, 60), GOLD, "willow", 2.4)
+        for y in (150, 400, self.top - 30):
+            self.at(LAST, self.halo, y, WHITE, 1.5)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Burj Khalifa show as points of light, cut to the beat")
+    ap.add_argument("--out", default="Burj_Beat.mp4")
+    ap.add_argument("--fps", type=int, default=24)
+    ap.add_argument("--preview", type=float, metavar="SECOND", help="save one frame as preview.png instead")
+    ap.add_argument("--silent", action="store_true", help="leave out the soundtrack")
+    ap.add_argument("--seed", type=int, default=7)
+    args = ap.parse_args()
+    scene = BeatScene(args.seed)
+    dt, total = 1.0 / args.fps, int(LENGTH * args.fps)
+    tmp = tempfile.mkdtemp()
+    video = args.out if args.silent else os.path.join(tmp, "video.mp4")
+    ff = None
+    if args.preview is None:
+        if not shutil.which("ffmpeg"):
+            sys.exit("ffmpeg is needed to write the video")
+        ff = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                               "-s", "%dx%d" % (dubai.W, dubai.SH), "-r", str(args.fps), "-i", "-", "-c:v", "libx264",
+                               "-pix_fmt", "yuv420p", "-crf", "17", "-movflags", "+faststart", video], stdin=subprocess.PIPE)
+    for n in range(total):
+        scene.step(dt)
+        if args.preview is not None and scene.t < args.preview - 1.5:
+            continue                                               # nothing on screen depends on these frames
+        frame = (np.clip(scene.render(), 0, 1) * 255).astype(np.uint8)
+        if args.preview is not None:
+            if scene.t >= args.preview:
+                Image.fromarray(frame).save("preview.png")
+                return print("saved preview.png")
+            continue
+        ff.stdin.write(frame.tobytes())
+        if (n + 1) % args.fps == 0:
+            print("\rrendering %d/%d s" % ((n + 1) // args.fps, LENGTH), end="", file=sys.stderr)
+    ff.stdin.close()
+    ff.wait()
+    if not args.silent:
+        audio = soundtrack(scene.sounds, args.seed)
+        with wave.open(os.path.join(tmp, "audio.wav"), "wb") as wf:
+            wf.setnchannels(2), wf.setsampwidth(2), wf.setframerate(44100)
+            wf.writeframes((audio * 32000).astype(np.int16).tobytes())
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", video, "-i", os.path.join(tmp, "audio.wav"), "-c:v", "copy",
+                        "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", args.out], check=True)
+    shutil.rmtree(tmp, ignore_errors=True)
+    print("\nsaved", args.out, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
