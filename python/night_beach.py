@@ -5,6 +5,15 @@ Nothing here is traced from footage: the cloud bank, the breakers, the pebbles
 and the leaves are all generated. Only the colours were sampled from a phone
 video of the real place, so the two can be cut together.
 
+The sea is worked out in metres and then seen through a camera standing on the
+beach: crests slow down as the water shallows, break where the seabed is
+lumpy so the white peels along the beach, leave foam that ages into a lace of
+bubbles, and run up the stones and slide back. That way of building surf
+(world space, shoaling, a break line that varies along the beach, foam with
+an age, a ballistic swash) follows the plankton piece in
+https://github.com/dang0321/code-art, studied as a reference; the code here
+is written from scratch.
+
     pip install numpy          (and ffmpeg on your PATH)
     python night_beach.py      # writes night_beach.mp4, 1920x1080, 10 s
 """
@@ -25,6 +34,8 @@ FOAM = (190, 186, 172)
 WET, PEBBLE_DARK, PEBBLE, PEBBLE_LIT = (44, 38, 30), (70, 57, 42), (128, 106, 80), (180, 158, 128)
 LEAF_DARK, LEAF, LEAF_LIT = (9, 11, 8), (58, 54, 28), (150, 140, 62)
 HORIZON, SHORE = 0.585, 0.835             # as fractions of the height
+EYE, STAND = 2.2, 9.0                     # the camera: metres above the sea, and metres back from the waterline
+PERIOD, GRAV = 8.0, 9.81                  # seconds between waves
 
 
 def rgb(c):
@@ -50,6 +61,27 @@ def noise(x, y, seed=0.0):
     return top * (1 - v) + low * v
 
 
+def lace(x, y, age, blur):
+    """Foam torn into a net of bubble walls: bright along the borders between scattered cells. Older foam
+    keeps only its strongest strands; `blur` (0..1) flattens it where one dot covers many cells."""
+    best = np.zeros_like(x)
+    for size, sd in ((0.55, 1.0), (0.24, 2.0)):
+        u, v = x / size, y / size
+        ui, vi = np.floor(u), np.floor(v)
+        f1, f2 = np.full(x.shape, 9.0), np.full(x.shape, 9.0)
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                a, b = ui + di, vi + dj
+                px = a + np.modf(np.abs(np.sin(a * 127.1 + b * 311.7 + sd)) * 43758.5453)[0]
+                py = b + np.modf(np.abs(np.sin(a * 269.5 + b * 183.3 + sd)) * 43758.5453)[0]
+                dist = np.hypot(px - u, py - v)
+                f2 = np.where(dist < f1, f1, np.minimum(f2, dist))
+                f1 = np.minimum(f1, dist)
+        best = np.maximum(best, (1 - smooth(0, 0.22, f2 - f1)) * (1.0 if sd == 1.0 else 0.8))
+    net = np.clip((best - 0.5 - 0.05 * np.minimum(age, 7)) / 0.16, 0, 1)
+    return net + (0.1 - net) * blur
+
+
 def fbm(x, y, octaves=4, seed=0.0):
     total, amp, norm = 0.0, 1.0, 0.0
     for o in range(octaves):
@@ -67,6 +99,7 @@ class Beach:
         self.Y /= h                                            # 0 at the top, 1 at the bottom
         self.X /= h                                            # same scale, so shapes are not stretched
         self.aspect = w / h
+        self._world()
         self._beach()
         self._leaves()
         self._cloud()
@@ -95,15 +128,32 @@ class Beach:
             dens += np.exp(-((self.X - x) ** 2 + (self.Y - y) ** 2) / (r * r))
         return dens
 
-    # the pebbles never move, so they are painted once
+    # where every dot below the horizon lands on the ground: metres along the beach (x) and metres out to
+    # sea from the waterline (d, negative on the stones), and how many metres one dot covers there
+    def _world(self):
+        h, w = self.h, self.w
+        self.r0 = int(HORIZON * h) + 1                         # first row below the horizon
+        rows = (np.arange(self.r0, h) + 0.5)[:, None] - HORIZON * h
+        cols = (np.arange(w) + 0.5)[None, :] - w / 2
+        self.fh = (SHORE - HORIZON) * h * STAND                # focal length (in dots) times eye height
+        self.far = self.fh / rows + 0 * cols                   # metres in front of the camera
+        self.wx = cols * self.far / (self.fh / EYE)
+        self.wd = self.far - STAND + 0.04 * self.wx            # the shore runs slightly across the view
+        self.foot = self.far / rows                            # metres of ground under one dot
+        self.blur = smooth(0.25, 1.2, self.foot)
+        dg = np.linspace(0, 400, 8001)                         # seconds for a crest to reach the waterline from d
+        slow = 1 / np.sqrt(GRAV * (0.15 + 0.05 * dg))          # it travels at the shallow-water speed
+        self.dg, self.tt = dg, np.concatenate([[0.0], np.cumsum(0.5 * (slow[1:] + slow[:-1]) * np.diff(dg))])
+
+    # the pebbles never move, so they are painted once, on the ground and in perspective
     def _beach(self):
-        X, Y = self.X, self.Y
-        stones = noise(X * 95, Y * 150, 5.0)                   # one value per pebble, flattened by perspective
-        patches = fbm(X * 6, Y * 14, 3, 9.0)
-        lit = 0.35 + 0.65 * patches
-        col = rgb(PEBBLE_DARK) + (rgb(PEBBLE) - rgb(PEBBLE_DARK)) * (stones * 1.1)[..., None]
-        col = col + (rgb(PEBBLE_LIT) - rgb(PEBBLE)) * (smooth(0.72, 0.95, stones))[..., None]
-        self.beach = col * lit[..., None]
+        x, y = self.wx, self.far
+        stones = noise(x * 7, y * 7, 5.0) * 0.7 + noise(x * 19, y * 19, 6.0) * 0.3
+        stones = stones + (0.5 - stones) * self.blur * 0.6
+        patches = fbm(x * 0.5, y * 0.5, 3, 9.0)
+        col = rgb(PEBBLE_DARK) + (rgb(PEBBLE) - rgb(PEBBLE_DARK)) * (stones * 1.25)[..., None]
+        col = col + (rgb(PEBBLE_LIT) - rgb(PEBBLE)) * smooth(0.62, 0.9, stones)[..., None]
+        self.beach = col * (0.55 + 0.55 * patches)[..., None]
 
     # leaves: fronds hanging in from the top right, and a drooping mass on the left edge
     def _leaves(self):
@@ -146,6 +196,91 @@ class Beach:
         order = np.argsort(shade[ok])                           # lit leaves are drawn over dark ones
         img[py[ok][order], px[ok][order]] = col[ok][order]
 
+    def _sea(self, t):
+        """Everything below the horizon: water, surf, the wash on the stones, the stones themselves."""
+        x, d, foot, blur = self.wx, self.wd, self.foot, self.blur
+        dots_per_m = (self.fh / EYE) / self.far                # how tall a metre stands on screen here
+        foam, shade, glow, stand = (np.zeros_like(x) for _ in range(4))
+        cover, wet, film = (np.zeros_like(x) for _ in range(3))
+        first = int(math.floor((t - 14) / PERIOD))
+        for k in range(first, first + 8):
+            r = np.random.default_rng(1000 + k)
+            lands = k * PERIOD + r.normal(0, 0.5)              # when this crest reaches the waterline
+            size, way = r.uniform(0.8, 1.15), (1 if k % 2 else -1)
+            skew = 0.09 * way * x + 0.6 * np.sin(x / 13 + 1.7 * k) + 0.25 * np.sin(x / 4.7 + 0.9 * k)
+            togo = lands + skew - t                            # seconds until it lands, at each place along the beach
+            if togo.min() > 38 or togo.max() < -9:
+                continue
+            afloat = togo > 0
+            dk = np.interp(np.maximum(togo, 0), self.tt, self.dg)          # where the crest is now
+            bar = np.maximum(6.0 * size + 5.0 * np.sin(x / 9 + 1.3 * k) + 2.0 * np.sin(x / 3.7 + 0.7 * k), 1.2)
+            since = np.interp(bar, self.dg, self.tt) - togo    # seconds since it broke here (negative: not yet)
+            broken = since > 0
+            near = np.clip(1 - (dk - bar) / 14, 0, 1) ** 2     # how close it is to breaking
+            tall = np.where(broken, 0.3 + 0.7 * np.exp(-np.maximum(since, 0) / 1.5), 0.25 + 0.75 * near) * size
+            wide = np.where(broken, 0.6, 2.4 - 1.3 * near)
+            seen = np.sqrt(wide ** 2 + (0.7 * foot) ** 2)      # no narrower than one dot can show
+            s_ = d - dk                                        # behind the crest (+) or in front of it (-)
+            hump = afloat * tall * wide / seen * np.exp(-(s_ / seen) ** 2)
+            shade += hump * np.clip(-s_ / seen, -1, 1)         # the face towards us catches light, the back is dark
+            glow = np.maximum(glow, hump * (0.35 + 0.65 * near) * ~broken + hump * 0.5 * broken)
+
+            # the white: a tumbling roller at the crest, and behind it foam that thins into lace
+            rise = smooth(0, 0.5, since) * afloat
+            clump = 0.35 + 0.65 * smooth(0.2, 0.65, noise(x / 1.5 + 7.1 * k, 0.6 * np.maximum(since, 0) + x * 0, 3.0))
+            thick = 0.5 + 0.7 * noise(x / 3.0 + 3.3 * k, x * 0 + 0.3 * k, 4.0)
+            roller = rise * clump * np.clip((s_ + thick) / 0.3, 0, 1) * np.exp(-np.maximum(s_, 0) / (0.7 + thick)) \
+                * (0.55 + 0.45 * np.exp(-np.maximum(since, 0) / 4))
+            feather = ~broken * afloat * near ** 4 * np.exp(-(s_ / 0.45) ** 2) * 0.5
+            age = np.interp(np.maximum(d, 0), self.dg, self.tt) - togo     # since the white water passed this spot
+            behind = (s_ > 0) & (d < bar) & (age > 0) & (d > 0)
+            trail = behind * np.maximum(0.55 * np.exp(-age / 0.7), 0.6 * lace(x, d + 0.3 * age, age, blur) * np.exp(-age / 2.5))
+            foam = np.maximum(foam, np.maximum(roller + feather, trail))
+            stand = np.maximum(stand, roller * tall * 0.28)     # how high the roller stands, in metres
+
+            # the wash: thrown up the stones, it slows, stalls and slides back
+            ta = -togo
+            speed = 1.1 * math.sqrt(size) * (1 + 0.14 * np.sin(x / 3.2 + k) + 0.06 * np.sin(x / 1.1 + 2 * k))
+            up, back = speed / 0.5, speed / 0.25               # seconds to the top, and until it is all the way back
+            reach = np.clip(speed * ta - 0.25 * ta ** 2, 0, None) * (ta > 0) * (ta < back)
+            run = -d                                           # how far up the beach this spot is
+            under = (ta > 0) & (ta < back) & (run <= reach) & (run > -0.5)
+            edge = np.exp(-((run - reach + 0.08) / 0.22) ** 2) * (run <= reach + 0.1) * (ta > 0) * (ta < back) \
+                * np.where(ta < up, 0.8, 0.45 * np.exp(-(ta - up) / 1.0)) * (0.45 + 0.55 * lace(x, d, 0.5, blur))
+            sheet = under * lace(x, d - 0.4 * ta, ta, blur) * np.exp(-ta / 3) * 0.8
+            foam = np.maximum(foam, np.maximum(edge, sheet))
+            cover = np.maximum(cover, under * np.clip((reach - run) / 0.5, 0.2, 1))
+            top = speed ** 2 / 1.0                             # the highest the wash gets
+            wet = np.maximum(wet, (run <= top) * (ta > 0) * np.exp(-np.maximum(ta - back, 0) / 9) * smooth(top, top - 0.5, run))
+
+        # two lines of surf on the reef far out; at that distance only their height shows
+        reef = np.zeros_like(x)
+        rows = (np.arange(self.r0, self.h) + 0.5)[:, None] - HORIZON * self.h
+        for out, sd in ((125.0, 11.0), (68.0, 13.0)):
+            where = out + 3 * np.sin(x[-1:] / 40 + sd) + 1.5 * np.sin(t * 0.15 + sd)
+            row = self.fh / (where + STAND) + 0.012 * self.h * (np.arange(self.w)[None, :] / self.w - 0.5) * (1 if sd > 12 else -0.6)
+            pieces = smooth(0.47, 0.57, fbm(np.arange(self.w)[None, :] / self.w * 3.5 + sd, x[-1:] * 0 + t * 0.02, 3, sd))
+            reef = np.maximum(reef, np.exp(-((rows - row) / 0.75) ** 2) * pieces * (0.4 + 0.3 * noise(np.arange(self.w)[None, :] / 4.0, x[-1:] * 0 + t * 1.2, sd + 1)))
+
+        # a roller stands up off the water, so its white is carried upwards on screen by its height
+        lifted = foam.copy()
+        height = stand * dots_per_m
+        for n in range(1, 9):
+            lifted[:-n] = np.maximum(lifted[:-n], np.where(height[n:] >= n - 0.5, foam[n:], 0))
+        foam = np.maximum(lifted, reef)
+
+        # colour the water: darker far out, grey-green in the shallows, with faint chop
+        water = rgb(SEA_NEAR) + (rgb(SEA_MID) - rgb(SEA_NEAR)) * smooth(2, 22, d)[..., None] \
+            + (rgb(SEA_FAR) - rgb(SEA_MID)) * smooth(20, 90, d)[..., None]
+        chop = (fbm(x / 2.5, d / 1.2 - 0.4 * t, 3, 7.0) - 0.5) * (1 - blur)
+        water = water * np.clip(1 + 0.55 * shade + 0.25 * chop, 0.6, 1.6)[..., None] + rgb(GLOW) * np.clip(glow * 0.7, 0, 1.0)[..., None]
+
+        # the stones, dark and glossy where the wash has been, and the thin sheet of water over them
+        ground = self.beach * (1 - 0.6 * wet)[..., None] + rgb(WET) * (wet * 0.35)[..., None]
+        ground = ground + (rgb(SEA_NEAR) * 1.1 - ground) * (cover * 0.7)[..., None]
+        out = np.where((d > 0)[..., None], water, ground)
+        return out + (rgb(FOAM) - out) * np.clip(foam, 0, 1)[..., None] * 0.92
+
     def frame(self, t):
         X, Y, h = self.X, self.Y, self.h
         img = np.zeros((h, self.w, 3), np.float32)
@@ -165,60 +300,7 @@ class Beach:
         cloud = rgb(CLOUD_DARK) + (rgb(CLOUD_LIT) - rgb(CLOUD_DARK)) * lit[..., None]
         img = img + (cloud - img) * body[..., None]
 
-        # the sea: smooth and dark, grey-green towards the beach, with slow bands of swell
-        xs = X / self.aspect                                   # 0 at the left edge, 1 at the right
-        rush = max(0.0, math.sin(math.tau * (t / 9.0 + 0.55))) # the wash running up the beach, once per wave
-        shore_line = SHORE + 0.030 * (xs - 0.5) + 0.004 * (noise(xs * 5, xs * 0 + t * 0.05, 6.0) - 0.5)
-        shore = shore_line + 0.014 * (1 - rush)
-        sea = (Y >= HORIZON) & (Y < shore)
-        d = np.clip((Y - HORIZON) / (SHORE - HORIZON), 0, 1)    # 0 at the horizon, 1 at the shore
-        water = rgb(SEA_FAR) + (rgb(SEA_MID) - rgb(SEA_FAR)) * smooth(0, 0.5, d)[..., None] \
-            + (rgb(SEA_NEAR) - rgb(SEA_MID)) * smooth(0.45, 1.0, d)[..., None]
-        swell = np.sin(d ** 1.4 * 34 - t * 0.9 + 3 * fbm(xs * 2.5, d * 3, 2, 7.0))
-        water = water * (0.96 + 0.04 * swell + 0.08 * (fbm(xs * 5, d * 14 - t * 0.2, 3, 8.0) - 0.5))[..., None]
-
-        # two thin lines of surf far out on the reef: long, broken into pieces, barely moving
-        for off, sd in ((0.022, 11.0), (0.047, 13.0)):
-            y0 = HORIZON + off + 0.012 * (xs - 0.5) + 0.002 * np.sin(xs * 9 + t * 0.4 + sd)
-            pieces = smooth(0.47, 0.56, fbm(xs * 4.0 + sd, xs * 0 + t * 0.025, 2, sd))
-            line = np.exp(-((Y - y0) * h / 0.75) ** 2) * pieces * (0.3 + 0.3 * noise(xs * 70, xs * 0 + t * 1.2, sd + 1))
-            water = water + (rgb(FOAM) - water) * line[..., None]
-
-        # breakers: a green hump rises, breaks at one point, and the white peels sideways along it as it comes in
-        for i in range(2):
-            clock = t + i * 4.5 + 2.0
-            age, cycle = clock % 9.0, int(clock // 9.0)
-            r = np.random.default_rng(cycle * 7 + i)
-            x0, way = r.uniform(0.3, 0.7), r.choice((-1, 1))
-            tilt = 0.028 * way * (xs - 0.5)
-            crest = HORIZON + 0.085 + 0.0175 * age + tilt + 0.006 * (fbm(xs * 3 + cycle + i * 7.0, xs * 0 + t * 0.03, 2, 20.0) - 0.5)
-            dy = (Y - crest) * h                                # rows below (+) or above (-) the crest
-            life = smooth(0.0, 1.5, age) * (1 - smooth(7.5, 9.0, age))
-            hump = np.exp(-((dy - 2.5) / 3.0) ** 2) * life * (0.15 + 0.85 * np.exp(-((xs - x0) / 0.28) ** 2))
-            water = water + rgb(GLOW) * hump[..., None]
-            water = water * (1 - 0.10 * life * np.exp(-((dy + 4.5) / 3.0) ** 2))[..., None]   # the trough behind it
-            run = max(0.0, age - 1.5)                            # the break spreads both ways, faster one way
-            left, right = x0 - run * (0.10 if way > 0 else 0.03), x0 + run * (0.03 if way > 0 else 0.10)
-            broken = smooth(left - 0.03, left + 0.03, xs) * (1 - smooth(right - 0.03, right + 0.03, xs))
-            front = np.minimum(np.abs(xs - left), np.abs(xs - right))     # distance to the nearer peeling end
-            lip = (0.2 + 1.7 * noise(xs * 75 + cycle, xs * 0 + t * 1.8, 30.0 + i)) * (1 + 0.8 * np.exp(-front / 0.05))
-            white = smooth(-1.1, -0.2, dy) * (1 - smooth(lip, lip + 1.1, dy)) * (0.4 + 0.45 * np.exp(-front / 0.15))
-            lace = (dy < 0) * np.exp(dy / 5.0) * smooth(0.55, 0.85, noise(xs * 60, Y * 130 + t * 0.25, 40.0 + i)) * 0.16
-            water = water + (rgb(FOAM) - water) * np.clip((white + lace) * broken * life, 0, 1)[..., None]
-
-        # the shore break: a ragged line of foam riding the wash up the pebbles, and lace left in the shallows
-        edge = (Y - shore) * h
-        wash = smooth(-1.6, -0.3, edge) * (1 - smooth(0.0, 0.9, edge)) * (0.25 + 0.75 * rush) \
-            * smooth(0.25, 0.7, noise(xs * 45, xs * 0 + t * 0.5, 50.0))
-        swirl = (edge < 0) * np.exp(edge / 6.0) * smooth(0.55, 0.85, noise(xs * 55 + t * 0.1, Y * 120, 51.0)) * 0.16
-        water = water + (rgb(FOAM) - water) * np.clip(swirl, 0, 1)[..., None]
-        img = np.where(sea[..., None], water, img)
-
-        land = Y >= shore
-        wet = np.exp(-np.clip((Y - shore_line) * h, 0, None) / 4.0)
-        ground = self.beach * (1 - 0.72 * wet)[..., None] + rgb(WET) * (wet * 0.5)[..., None]
-        img = np.where(land[..., None], ground, img)
-        img = img + (rgb(FOAM) - img) * np.clip(wash * 0.75, 0, 1)[..., None]
+        img[self.r0:] = self._sea(t)
 
         self._draw_leaves(img, t)
         img = img * (0.9 + 0.2 * self.rng.random((h, self.w, 1), np.float32)) \
