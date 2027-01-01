@@ -40,7 +40,7 @@ class BeatScene(Scene):
     def __init__(self, seed):
         burj, lake = Burj(), Fountain()
         burj.count = (0.0, DROP)                                # 4, 3, 2, 1 on the facade
-        lake.modes = [(0, "idle"), (1, "wave"), (8, "sway"), (12, "shoot"), (16, "sway"), (20, "wave"),
+        lake.modes = [(0, "idle"), (DROP, "wave"), (8, "sway"), (12, "shoot"), (16, "sway"), (20, "wave"),
                       (FINALE, "shoot"), (LAST + 1, "idle")]
         super().__init__(burj, lake, seed)
         self.plan()
@@ -49,6 +49,8 @@ class BeatScene(Scene):
     def jets(self):
         v, lean, tint = super().jets()
         t = self.t
+        if t < DROP:                                            # the lake stays dark until the countdown ends
+            return v * 0, lean, tint
         if DROP <= t < LAST + 0.6:
             v = v * (1 + (0.45 if t >= FINALE else 0.28) * math.exp(-((t % BEAT) / BEAT) * 5))
         if LAST <= t < LAST + 0.35:

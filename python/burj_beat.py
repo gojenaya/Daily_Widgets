@@ -60,7 +60,7 @@ class BeatShow(Show):
 
     def _mode(self):
         t = self.t
-        for start, mode in ((LAST + 1, "idle"), (FINALE, "shoot"), (20, "wave"), (16, "sway"), (12, "shoot"), (8, "sway"), (1, "wave")):
+        for start, mode in ((LAST + 1, "idle"), (FINALE, "shoot"), (20, "wave"), (16, "sway"), (12, "shoot"), (8, "sway"), (DROP, "wave")):
             if t >= start:
                 return mode
         return "idle"
@@ -68,6 +68,8 @@ class BeatShow(Show):
     def _fountain_step(self, dt):
         t, rng, u = self.t, self.rng, self.noz_u
         mode, n = self._mode(), len(self.noz_u)
+        if t < DROP:                                           # the lake stays dark until the countdown ends
+            return
         lean = np.zeros(n, np.float32)
         if mode == "idle":
             v = 25 + 8 * np.sin(u * 20 + t * 2)
