@@ -101,20 +101,23 @@ class BeatScene(Scene):
 
     def burst(self, pos, col, kind="peony", size=1.0):
         rng = self.rng
-        if kind == "palm":                                       # a few thick arms that arch over and droop
-            for _ in range(10):
-                d = rng.normal(size=3)
-                d[1] = abs(d[1]) * 0.6 + 0.25
-                d /= np.linalg.norm(d)
-                sp = np.repeat(np.linspace(0.35, 1.0, 14), 3) * 215 * size
-                self.emit(pos, d * sp[:, None] + rng.normal(0, 4, (42, 3)), rng.uniform(1.8, 2.5, 42), col, 1.3, 1.3, 1.2, 1.0)
-            self.emit(pos, (0, 0, 0), 0.16, (1, 0.95, 0.85), 0, 0, 9 * size)
-            return self.sounds.append((self.t, "boom", size))
         if kind == "glitter":                                    # a cloud of sparks that keeps twinkling
             for j in range(12):
                 self.at(self.t + j * 0.1, self._twinkle, pos, 150 * size * (0.45 + 0.05 * j), col)
             return self.sounds.append((self.t, "crackle", size))
-        super().burst(pos, col, kind, size)
+        if kind == "ring":
+            return super().burst(pos, col, kind, size)
+        # a chrysanthemum: a full ball of separate stars, with a ring of a second colour and a bright heart
+        second = (ROSE, JADE, ICE, VIOLET, GOLD)[int(rng.integers(5))]
+        for n, reach, c, bright in ((900, 1.0, col, 1.5), (320, 0.58, second, 1.7), (120, 0.26, WHITE, 2.2)):
+            d = rng.normal(size=(n, 3))
+            d /= np.linalg.norm(d, axis=1, keepdims=True)
+            if reach == 0.58:
+                d[:, 2] *= 0.25                                  # the second colour is a ring facing us
+                d /= np.linalg.norm(d, axis=1, keepdims=True)
+            self.emit(pos, d * (250 * size * reach * rng.uniform(0.96, 1.0, (n, 1))), rng.uniform(1.4, 2.0, n), c, 1.9, 0.45, bright)
+        self.emit(pos, (0, 0, 0), 0.18, (1, 0.95, 0.85), 0, 0, 9 * size)
+        self.sounds.append((self.t, "boom", size))
 
     def _twinkle(self, pos, radius, col):
         n = 70
@@ -142,11 +145,11 @@ class BeatScene(Scene):
         rng = self.rng
         eighths = np.array_split(self.terraces, 8)               # the tower in eight slices, base to tip
 
-        def sky(when, size=1.6, col=None, kind=None):
+        def sky(when, size=1.1, col=None, kind=None):
             a, r = rng.uniform(0, math.tau), rng.uniform(170, 330)
             pos = (r * math.cos(a), rng.uniform(430, 920), r * math.sin(a) * 0.6)
             self.shell(when, pos, PALETTE[int(rng.integers(6))] if col is None else col,
-                       kind or ("peony", "peony", "ring", "willow")[int(rng.integers(4))], size)
+                       kind or "peony", size)
 
         # bars 3-4: the opening. Shots fly out of the tower in a double helix that climbs from base to tip
         self.at(DROP, self.colour, ROSE)
@@ -179,8 +182,8 @@ class BeatScene(Scene):
         for i in range(44):
             self.at(16 + i * 0.085, self.pour, GOLD)
         self.at(16, setattr, self, "strobe_until", 19.6)
-        for b in range(4):
-            sky(16 + b * 2 * BEAT, 2.1, GOLD, "willow")
+        for b in range(8):                                       # the tower is quiet here, so the sky fills with shells
+            sky(16 + b * BEAT, 1.2, PALETTE[b % 6])
         # bars 11-12: the classic. Red comets fly off the terraces in turn, climbing the tower twice
         self.at(20, self.colour, RED)
         for p in range(2):
@@ -189,9 +192,9 @@ class BeatScene(Scene):
             for e in range(8):
                 self.at(20 + p * BAR + e * BEAT / 2, self.sounds.append, (20 + p * BAR + e * BEAT / 2, "pop", 0.6))
         for b in range(1, 8, 2):
-            sky(20 + b * BEAT, 1.5, (JADE, GOLD, ICE, GREEN)[b // 2], "ring")
+            sky(20 + b * BEAT, 1.1, (JADE, GOLD, ICE, GREEN)[b // 2])
         # bars 13-15: the finale, with new fireworks: fans sweeping up and down the tower, mines off the lake,
-        # palms on the beats and glitter between them
+        # chrysanthemums on the beats and glitter between them
         self.at(FINALE, setattr, self, "strobe_until", LAST)
         for b in range(12):
             t = FINALE + b * BEAT
@@ -204,16 +207,16 @@ class BeatScene(Scene):
                 self.at(t, self.mine, side * (120 if b % 2 == 0 else 230), -250, PALETTE[(b + 2) % 6], 1.0 + 0.3 * (b % 2))
             a, r = rng.uniform(0, math.tau), rng.uniform(180, 320)
             pos = (r * math.cos(a), rng.uniform(520, 900), r * math.sin(a) * 0.6)
-            self.shell(t, pos, PALETTE[(b + 4) % 6] if b % 3 else GOLD, "palm", 1.6)
+            self.shell(t, pos, PALETTE[(b + 4) % 6] if b % 3 else GOLD, "peony", 1.15)
             self.shell(t + BEAT / 2, (-pos[0], rng.uniform(480, 900), pos[2]), PALETTE[(b + 1) % 6], "glitter", 1.3)
             if b % 4 == 0:
                 self.at(t, self.crown, PALETTE[(b + 1) % 6])
-        # bar 16: one last hit, then palms and glitter hanging in the quiet
+        # bar 16: one last hit, then chrysanthemums and glitter hanging in the quiet
         self.at(LAST, self.colour, GOLD)
         self.at(LAST, self.tree, WHITE)
         self.at(LAST, self.crown, GOLD)
         for x in (-320, -160, 160, 320):
-            self.shell(LAST, (x, 900 - abs(x) * 0.9, 60), GOLD, "palm", 2.2)
+            self.shell(LAST, (x, 900 - abs(x) * 0.9, 60), GOLD, "peony", 1.4)
             self.at(LAST, self.mine, x * 0.7, -250, WHITE, 1.4)
         self.shell(LAST, (0, 960, 0), WHITE, "glitter", 2.2)
 

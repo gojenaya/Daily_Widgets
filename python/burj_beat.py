@@ -174,24 +174,25 @@ class BeatShow(Show):
     # ── firing, with a sound logged for each ────────────────────────────────
     def burst(self, x, y, col, kind="sphere", size=1.0):
         rng, k = self.rng, self.k * size
-        if kind == "palm":                                     # a few thick arms that arch over and droop
-            for a in np.linspace(0, math.tau, 9, endpoint=False) + rng.uniform(0, 0.7):
-                sp = np.linspace(0.35, 1.0, 8) * 9.5 * k
-                self._spawn(x, y, math.cos(a) * sp * ASPECT, math.sin(a) * sp - 2 * k, rng.uniform(1.5, 2.0, 8), col, 1.3, 1.5, 1.1, 1.0)
-            self._spawn(x, y, 0.0, 0.0, 0.18, WHITE, 0, 0, 2.2 * size)
-            return self.sounds.append((self.t, "boom", size))
         if kind == "glitter":                                  # a cloud of white sparks that keeps twinkling
             for j in range(12):
                 self.at(self.t + j * 0.1, self._twinkle, x, y, 7.5 * k * (0.45 + 0.05 * j), col)
             return self.sounds.append((self.t, "crackle", size))
-        super().burst(x, y, col, kind, size)
-        if kind != "ring":                                     # a core of another colour
-            n, rng = 40, self.rng
-            a = rng.uniform(0, math.tau, n)
-            sp = rng.uniform(1, 3.5, n) * self.k * size
-            tint = (ROSE, JADE, ICE, WHITE, VIOLET)[int(rng.integers(5))]
-            self._spawn(x, y, np.cos(a) * sp * ASPECT, np.sin(a) * sp, rng.uniform(0.8, 1.3, n), tint, 1.7, 0.6, 1.2)
-        self.sounds.append((self.t, "crackle" if kind == "willow" else "boom", size))
+        if kind == "ring":
+            super().burst(x, y, col, kind, size)
+            return self.sounds.append((self.t, "boom", size))
+        # a chrysanthemum: a full ball of separate stars, with a ring of a second colour and a bright heart
+        second = (ROSE, JADE, ICE, VIOLET, GOLD)[int(rng.integers(5))]
+        for n, reach, c, bright in ((300, 1.0, col, 1.0), (120, 0.58, second, 1.1), (50, 0.26, WHITE, 1.5)):
+            d = rng.normal(size=(n, 3))
+            d /= np.linalg.norm(d, axis=1, keepdims=True)
+            if reach == 0.58:
+                d[:, 2] *= 0.25                                # the second colour is a ring facing us
+                d /= np.linalg.norm(d, axis=1, keepdims=True)
+            sp = 9.0 * k * reach * rng.uniform(0.96, 1.0, n)
+            self._spawn(x, y, d[:, 0] * sp * ASPECT, d[:, 1] * sp, rng.uniform(1.3, 1.8, n), c, 1.9, 0.45, bright * (0.75 + 0.35 * d[:, 2]))
+        self._spawn(x, y, 0.0, 0.0, 0.2, WHITE, 0, 0, 2.4 * size)
+        self.sounds.append((self.t, "boom", size))
 
     def _twinkle(self, x, y, radius, col):
         rng, n = self.rng, 26
@@ -271,7 +272,7 @@ class BeatShow(Show):
             x = cx + rng.choice((-1, 1)) * rng.uniform(w * 0.14, w * 0.42)
             y = rng.uniform(h * 0.07, h * 0.42)
             self.shell(when, x, y, col or palette[int(rng.integers(len(palette)))],
-                       kind or ("sphere", "sphere", "ring", "willow")[int(rng.integers(4))], size)
+                       kind or "sphere", size)
 
         # the countdown: a quiet pair of comets on each number
         for c in range(1, int(DROP)):
@@ -308,8 +309,8 @@ class BeatShow(Show):
         for i in range(40):
             self.at(16 + i * 0.09, self.pour, GOLD)
         self.at(16, setattr, self, "strobe_until", 19.6)
-        for b in range(4):
-            sky(16 + b * 2 * BEAT, 1.5, GOLD, "willow")
+        for b in range(8):                                     # the tower is quiet here, so the sky fills with shells
+            sky(16 + b * BEAT, 1.25, palette[b % 6])
         # bars 11-12: the classic. Red comets fly off the two sides in turn, climbing the tower twice
         self.at(20, self.colour, RED)
         flights = rows[::2]
@@ -319,9 +320,9 @@ class BeatShow(Show):
             for e in range(8):
                 self.at(20 + p * BAR + e * BEAT / 2, self.sounds.append, (20 + p * BAR + e * BEAT / 2, "pop", 0.6))
         for b in range(1, 8, 2):
-            sky(20 + b * BEAT, 1.1, (JADE, GOLD, ICE, GREEN)[b // 2], "ring")
+            sky(20 + b * BEAT, 1.1, (JADE, GOLD, ICE, GREEN)[b // 2])
         # bars 13-15: the finale, with new fireworks: fans sweeping up and down the tower, mines off the lake,
-        # palms on the beats and glitter between them
+        # chrysanthemums on the beats and glitter between them
         self.at(FINALE, setattr, self, "strobe_until", LAST)
         for b in range(12):
             t = FINALE + b * BEAT
@@ -333,16 +334,16 @@ class BeatShow(Show):
             for side in (-1, 1):
                 self.at(t, self.mine, cx + side * w * (0.16 if b % 2 == 0 else 0.33), palette[(b + 2) % 6], 1.0 + 0.3 * (b % 2))
             x = cx + (-1 if b % 2 else 1) * w * rng.uniform(0.2, 0.4)
-            self.shell(t, x, h * rng.uniform(0.1, 0.32), palette[(b + 4) % 6] if b % 3 else GOLD, "palm", 1.4)
+            self.shell(t, x, h * rng.uniform(0.1, 0.32), palette[(b + 4) % 6] if b % 3 else GOLD, "sphere", 1.2)
             self.shell(t + BEAT / 2, cx - (x - cx) * rng.uniform(0.6, 1.0), h * rng.uniform(0.08, 0.3), palette[(b + 1) % 6], "glitter", 1.2)
             if b % 4 == 0:
                 self.at(t, self.crown, palette[(b + 1) % 6])
-        # bar 16: one last hit, then palms and glitter hanging in the quiet
+        # bar 16: one last hit, then chrysanthemums and glitter hanging in the quiet
         self.at(LAST, self.colour, GOLD)
         self.at(LAST, self.tree, WHITE)
         self.at(LAST, self.crown, GOLD)
         for dx in (-0.36, -0.18, 0.18, 0.36):
-            self.shell(LAST, cx + dx * w, h * (0.12 + abs(dx) * 0.4), GOLD, "palm", 1.8)
+            self.shell(LAST, cx + dx * w, h * (0.12 + abs(dx) * 0.4), GOLD, "sphere", 1.5)
             self.at(LAST, self.mine, cx + dx * w, WHITE, 1.5)
         self.shell(LAST, cx, h * 0.06, WHITE, "glitter", 2.2)
 
