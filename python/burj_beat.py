@@ -165,7 +165,7 @@ class BeatShow(Show):
         lit = D[:, 6:9] * (0.06 * (0.8 + 0.5 * near) * crest)[:, None]
         rows = np.clip(np.rint(foot - rise).astype(int), 0, h - 1)
         np.add.at(wet, (rows[ok], cols[ok]), lit[ok])
-        rows = np.clip(np.rint(foot + rise * 0.5).astype(int), 0, h - 1)                # and its mirror in the lake
+        rows = np.clip(np.rint(foot + rise * 0.15).astype(int), 0, h - 1)                # and its mirror in the lake
         np.add.at(wet, (rows[ok], cols[ok]), lit[ok] * 0.12)
         img += np.minimum(wet, 1.1) + blur(wet) * 0.12
         glint = (self.rng.random((h, w)) < 0.06) & ((self.light.sum(2) > 0.5) | (wet.sum(2) > 0.5))
