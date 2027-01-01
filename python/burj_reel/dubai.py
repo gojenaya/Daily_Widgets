@@ -9,13 +9,14 @@ panel types out show.py in time with the cues it describes.
 show.py is the part to play with. Needs numpy, Pillow and ffmpeg.
 """
 import argparse
-import datetime
 import heapq
 import math
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import wave
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -27,6 +28,13 @@ FOCAL, CAM_DIST, CAM_H = 1250.0, 1500.0, 250.0
 BODY, TIERS = 600.0, 24      # the tower's stepped body ends here, the spire goes on
 G_SPARK, G_WATER = 90.0, 60.0
 BG = np.array([4, 6, 14], np.float32) / 255
+
+DIGITS = {
+    "0": "111101101101111", "1": "010110010010111", "2": "111001111100111",
+    "3": "111001111001111", "4": "101101111001001", "5": "111100111001111",
+    "6": "111100111101111", "7": "111001010010010", "8": "111101111101111",
+    "9": "111101111001111",
+}
 
 _stage = {"fountain": None}
 
@@ -85,6 +93,7 @@ class Burj:
         ap.add_argument("--fps", type=int, default=30)
         ap.add_argument("--preview", type=float, metavar="SECOND", help="save one frame as preview.png instead")
         ap.add_argument("--font", help="monospace .ttf for the editor panel")
+        ap.add_argument("--silent", action="store_true", help="leave out the sound")
         ap.add_argument("--seed", type=int, default=7)
         args = ap.parse_args()
         run(self, _stage["fountain"] or Fountain(), seconds, args)
@@ -103,6 +112,8 @@ class Scene:
         self.trail = np.zeros((SH, W, 3), np.float32)   # light left behind by sparks
         self.trail_r = np.zeros((SH, W, 3), np.float32) # and its mirror image in the lake
         self.haze = None
+        self.sounds = []                                # (time, kind, size) for the soundtrack
+        self.glitter = rng.random((6, SH - HORIZON, W // 7 + 1)).astype(np.float32)
         self.events, self.n = [], 0
         self.cues = sorted(burj.cues, key=lambda c: c[0])
         self.strobe_until = 0.0
@@ -148,12 +159,20 @@ class Scene:
             for a in np.linspace(0, math.tau, 6, endpoint=False):
                 pts.append((r * math.cos(a), r * math.sin(a), y))
                 nrm.append((math.cos(a), math.sin(a)))
+        first_ledge = len(pts)
+        for ter in terraces:                                         # a rim of light on every terrace
+            y, x, z, dx, dz = ter[:5]
+            for b in np.linspace(-1.3, 1.3, 9):
+                n = np.array([dx, dz]) * math.cos(b) + np.array([-dz, dx]) * math.sin(b)
+                pts.append((x - dx * 12 + n[0] * 12, z - dz * 12 + n[1] * 12, y))
+                nrm.append(tuple(n))
         pts, nrm = np.array(pts, np.float32), np.array(nrm, np.float32)
         self.tw = np.stack([pts[:, 0], pts[:, 2], pts[:, 1]], 1)     # -> x, y (up), z
         self.tw_n = nrm
         self.tw_rand = rng.random(len(pts)).astype(np.float32)
         band = (np.round(pts[:, 2] / 2.4) % 10 == 0) * 0.6           # brighter mechanical floors
         self.tw_base = (0.5 + 0.5 * self.tw_rand + band).astype(np.float32)
+        self.tw_base[first_ledge:] = 3.2
         terraces.sort()
         self.terraces = np.array(terraces, np.float32)               # y, x, z, dx, dz, wing, tier
 
@@ -217,6 +236,16 @@ class Scene:
         for ch in range(3):
             flat += np.bincount(idx + ch, weights=col[:, ch], minlength=flat.size).astype(np.float32)
 
+    @staticmethod
+    def fatten(a):
+        """Grow every lit pixel into a small bead."""
+        out = a.copy()
+        out[1:] += a[:-1] * 0.55
+        out[:-1] += a[1:] * 0.55
+        out[:, 1:] += a[:, :-1] * 0.55
+        out[:, :-1] += a[:, 1:] * 0.55
+        return out
+
     # ── pyrotechnics ────────────────────────────────────────────────────────
     def at(self, when, fn, *args):
         self.n += 1
@@ -239,9 +268,11 @@ class Scene:
         sp = speed * self.rng.uniform(0.8, 1.0, n)
         vel = np.stack([hx * np.cos(a) * sp, np.sin(a) * sp, hz * np.cos(a) * sp], 1)
         self.emit((x, y, z), vel, life, col, 1.5, 0.5, 1.0, 1.0)
+        if self.rng.random() < 0.10:
+            self.sounds.append((self.t, "pop", 0.3))
 
     def burst(self, pos, col, kind="peony", size=1.0):
-        rng, n = self.rng, 320
+        rng, n = self.rng, 460
         v = rng.normal(size=(n, 3))
         v /= np.linalg.norm(v, axis=1, keepdims=True)
         if kind == "ring":
@@ -253,7 +284,13 @@ class Scene:
         else:
             sp, life, drag, grav = 210 * rng.uniform(0.25, 1, n) ** 0.5, rng.uniform(1.0, 1.9, n), 1.7, 0.8
         self.emit(pos, v * (sp * size)[:, None], life, col, drag, grav, 1.0, 1.0 if kind == "willow" else 0.25)
-        self.emit(pos, (0, 0, 0), 0.16, (1, 0.95, 0.85), 0, 0, 40 * size)          # the flash
+        if kind != "ring":                                           # a core of another colour
+            core = rng.normal(size=(110, 3))
+            core /= np.linalg.norm(core, axis=1, keepdims=True)
+            tint = (rgb("#FF497E"), rgb("#45F4DB"), rgb("#9AD8FF"), rgb("#FFF4DC"))[int(rng.integers(4))]
+            self.emit(pos, core * (rng.uniform(40, 80, 110) * size)[:, None], rng.uniform(0.9, 1.5, 110), tint, 1.7, 0.6, 1.2)
+        self.emit(pos, (0, 0, 0), 0.16, (1, 0.95, 0.85), 0, 0, 9 * size)           # the flash
+        self.sounds.append((self.t, "crackle" if kind == "willow" else "boom", size))
 
     def cue_chase(self, t0, col):
         for i, ter in enumerate(self.terraces):
@@ -291,10 +328,10 @@ class Scene:
                         ter = np.array([y, 0, 0, math.cos(az), math.sin(az)])
                         self.at(t0 + v * 0.55, self.comet, ter, elev, 330, c, 1.6, 1)
         for i in range(7):
-            a, r = self.rng.uniform(0, math.tau), self.rng.uniform(120, 330)
-            pos = (r * math.cos(a), self.rng.uniform(560, 900), r * math.sin(a))
+            a, r = self.rng.uniform(0, math.tau), self.rng.uniform(160, 420)
+            pos = (r * math.cos(a), self.rng.uniform(480, 900), r * math.sin(a))
             kind = ("peony", "ring", "willow")[int(self.rng.integers(3))]
-            self.at(t0 + 0.3 + i * 0.32, self.burst, pos, (col, GOLD, np.ones(3))[int(self.rng.integers(3))], kind, 1.9)
+            self.at(t0 + 0.3 + i * 0.32, self.burst, pos, (col, GOLD, rgb("#FF497E"), rgb("#9AD8FF"))[int(self.rng.integers(4))], kind, 2.3)
 
     def cue_finale(self, t0, col):
         for i in range(3):
@@ -334,6 +371,7 @@ class Scene:
         while self.cues and self.cues[0][0] <= t:
             at, name, col = self.cues.pop(0)
             getattr(self, "cue_" + name)(at, col)
+            self.sounds.append((at, "whoosh", 1.0))
             self.tint_to = (col * 0.65 + 0.35).astype(np.float32)
             self.next_shell = min(self.next_shell, t + 0.5)
         while self.events and self.events[0][0] <= t:
@@ -342,8 +380,8 @@ class Scene:
         if t > self.next_shell:                                      # shells over the skyline
             a, r = rng.uniform(0, math.tau), rng.uniform(380, 800)
             pos = (r * math.cos(a), rng.uniform(300, 640), abs(r * math.sin(a)) * 0.6)
-            col = (GOLD, rgb("#FF3B30"), rgb("#34E27A"), rgb("#9AD8FF"), np.ones(3, np.float32))[int(rng.integers(5))]
-            self.burst(pos, col, ("peony", "ring", "willow")[int(rng.integers(3))], rng.uniform(0.9, 1.4))
+            col = (GOLD, rgb("#FF497E"), rgb("#45F4DB"), rgb("#9AD8FF"), rgb("#B388FF"), rgb("#FF6A3D"))[int(rng.integers(6))]
+            self.burst(pos, col, ("peony", "ring", "willow")[int(rng.integers(3))], rng.uniform(1.3, 2.0))
             self.next_shell = t + rng.uniform(0.7, 1.6)
 
         # sparks: drag, gravity, and glitter shed by the comets
@@ -396,25 +434,39 @@ class Scene:
         b = self.tw_base * wave * lit
         if t < self.strobe_until:
             b = b + (rng.random(len(b)) < 0.03) * 9
+        digit = np.zeros((0, 3), np.float32)
+        if t0 <= t < t1:                                             # the countdown, as an LED screen on the facade
+            cells = [(i % 3, i // 3) for i, bit in enumerate(DIGITS[str(math.ceil(t1 - t))[-1]]) if bit == "1"]
+            digit = np.array([(-27 + cx * 18 + u, 400 - cy * 18 - v, -70) for cx, cy in cells
+                              for u in (3, 9, 15) for v in (3, 9, 15)], np.float32)
+        pulse = 1.6 - ((t - t0) % 1.0) if len(digit) else 0
+        tip = np.array([[0, self.top + 3, 0]], np.float32)
         for mirror, buf, gain in ((False, above, 1.0), (True, below, 0.55)):
+            xs, ys, cs = [], [], []
             sx, sy, ds, c, s = self.project(self.tw, mirror)
             facing = np.clip(-(self.tw_n[:, 0] * s + self.tw_n[:, 1] * c) * 0.9 + 0.35, 0.12, 1)   # faces turned to us are brighter
-            self.splat(buf, sx, sy, (b * facing * ds * 0.46 * gain)[:, None] * self.tint)
+            xs.append(sx), ys.append(sy), cs.append((b * facing * ds * 0.46 * gain)[:, None] * self.tint)
             sx, sy, ds, c, s = self.project(self.city, mirror)
             facing = np.clip(-(self.city_n[:, 0] * s + self.city_n[:, 1] * c), 0, 1) * 0.9 + 0.1
-            self.splat(buf, sx, sy, self.city_col * (facing * np.minimum(ds, 3) * 0.32 * gain)[:, None])
+            xs.append(sx), ys.append(sy), cs.append(self.city_col * (facing * np.minimum(ds, 3) * 0.32 * gain)[:, None])
             Q = self.water
             sx, sy, ds, _, _ = self.project(Q, mirror)
-            self.splat(buf, sx, sy, Q[:, 6:9] * (Q[:, 9] * ds * 0.10 * gain)[:, None])
-            sx, sy, ds, _, _ = self.project(np.array([[0, self.top + 3, 0]], np.float32), mirror)
-            self.splat(buf, sx, sy, np.array([[6.0, 0.4, 0.3]]) * (math.sin(t * 4) > 0) * gain)       # aircraft light
+            xs.append(sx), ys.append(sy), cs.append(Q[:, 6:9] * (Q[:, 9] * ds * 0.10 * gain)[:, None])
+            sx, sy, ds, _, _ = self.project(tip, mirror)
+            xs.append(sx), ys.append(sy), cs.append(np.array([[6.0, 0.4, 0.3]], np.float32) * (math.sin(t * 4) > 0) * gain)
+            if len(digit):
+                sx, sy, ds, _, _ = self.project(digit, mirror)
+                xs.append(sx), ys.append(sy), cs.append(np.ones((len(digit), 3), np.float32) * (pulse * 1.4 * gain))
+            self.splat(buf, np.concatenate(xs), np.concatenate(ys), np.concatenate(cs))
 
         P = self.sparks
         if len(P):
             k = P[:, 13] * (P[:, 6] / P[:, 7]) ** 0.6 * rng.uniform(0.5, 1.0, len(P))
             for mirror, buf, gain in ((False, self.trail, 1.0), (True, self.trail_r, 0.5)):
+                fresh = np.zeros((SH, W, 3), np.float32)
                 sx, sy, ds, _, _ = self.project(P, mirror)
-                self.splat(buf, sx, sy, P[:, 8:11] * (k * np.minimum(ds, 2.5) * 0.85 * gain)[:, None])
+                self.splat(fresh, sx, sy, P[:, 8:11] * (k * np.minimum(ds, 2.5) * 0.42 * gain)[:, None])
+                buf += self.fatten(fresh)                            # sparks are drawn as beads, not pixels
         above += self.trail
         below += self.trail_r
 
@@ -425,7 +477,14 @@ class Scene:
         shift = (np.sin(rows * 0.55 + t * 2.4) * (1 + 7 * d) + np.sin(rows * 0.17 - t * 1.3) * 5 * d).round().astype(int)
         cols = (np.arange(W)[None] + shift[:, None]) % W
         ripple = (0.72 + 0.28 * np.sin(rows * 0.9 - t * 3.1 + np.sin(rows * 0.13) * 3))[:, None, None]
-        water = below[rows[:, None], cols] * ripple
+        mirror = below[rows[:, None], cols]
+        wide = np.stack([np.asarray(Image.fromarray(mirror[..., c], "F").resize((W // 12, len(rows)), Image.BOX)
+                                    .resize((W, len(rows)), Image.BILINEAR)) for c in range(3)], 2)
+        f = (t * 2.2) % 6                                            # glints: short dashes of light that come and go
+        i, frac = int(f), f - int(f)
+        g = np.repeat(self.glitter[i] * (1 - frac) + self.glitter[(i + 1) % 6] * frac, 7, 1)[:, :W]
+        glint = (np.clip((g - 0.56) * 7, 0, 1) * 3.0 + 0.25)[..., None]
+        water = (mirror * 0.55 + wide * 1.1) * glint * ripple
 
         img = self.sky.copy()
         ys, xs, ph, sp = self.stars
@@ -443,13 +502,13 @@ class Scene:
                 im = Image.fromarray(small[c], "F")
                 if div > 1:
                     im = im.resize((max(2, W // 4 // div), max(2, SH // 4 // div)), Image.BOX)
-                    im = im.resize((W // 4, SH // 4), Image.BICUBIC)
+                    im = im.resize((W // 4, SH // 4), Image.BILINEAR)
                 glow[..., c] += np.asarray(im) * gain
         far = glow.mean(2, keepdims=True) * 0.5 + glow * 0.5               # smoke: the glow, remembered for a while
-        self.haze = far if self.haze is None else self.haze * 0.96 + far * 0.04
-        glow += self.haze * 0.9
+        self.haze = far if self.haze is None else self.haze * 0.93 + far * 0.07
+        glow += self.haze * 1.5
         for c in range(3):
-            img[..., c] += np.asarray(Image.fromarray(glow[..., c], "F").resize((W, SH), Image.BICUBIC))
+            img[..., c] += np.maximum(np.asarray(Image.fromarray(glow[..., c], "F").resize((W, SH), Image.BILINEAR)), 0)
 
         img = 1 - np.exp(-np.maximum(img, 0) * 1.5)
         fade = np.clip((SH - np.arange(SH)) / 110, 0, 1)[:, None, None]
@@ -535,24 +594,89 @@ class Editor:
             ty += self.LINE
 
 
+# ── the soundtrack: everything is synthesised, nothing is sampled ───────────
+def soundtrack(seconds, sounds, finale, rng, sr=44100):
+    n = int(seconds * sr)
+    out = np.zeros((n, 2), np.float32)
+
+    def shaped_noise(length, lo, hi):
+        spec = np.fft.rfft(rng.normal(size=length))
+        f = np.fft.rfftfreq(length, 1 / sr)
+        return np.fft.irfft(spec / (1 + (f / hi) ** 4) * (f / (f + lo + 1e-9)) ** 2, length).astype(np.float32)
+
+    def add(sig, at, pan, gain):
+        i = int(at * sr)
+        if 0 <= i < n:
+            sig = sig[:n - i] * gain
+            out[i:i + len(sig), 0] += sig * (1 - pan) ** 0.5
+            out[i:i + len(sig), 1] += sig * pan ** 0.5
+
+    tt = np.arange(int(2.2 * sr)) / sr
+    for at, kind, size in sounds:
+        pan = rng.uniform(0.2, 0.8)
+        if kind == "pop":
+            x = shaped_noise(int(0.5 * sr), 80, 1400)
+            add(x / np.abs(x).max() * np.exp(-tt[:len(x)] * 14), at, pan, 0.16)
+        elif kind == "whoosh":
+            x = shaped_noise(int(1.2 * sr), 700, 3500)
+            env = np.sin(np.pi * np.linspace(0, 1, len(x))) ** 2
+            add(x / np.abs(x).max() * env, at, 0.5, 0.10)
+        else:                                                        # a shell: thump, rumble, then crackle
+            x = shaped_noise(len(tt), 20, 500)
+            thump = np.sin(math.tau * 52 * tt) * np.exp(-tt * 9)
+            add((x / np.abs(x).max() * np.exp(-tt * 4.5) + thump * 0.8).astype(np.float32), at + 0.12, pan, 0.30 * min(size, 2.2))
+            if kind == "crackle" or size > 1.6:
+                c = shaped_noise(len(tt), 2500, 9000) * (rng.random(len(tt)) < 0.02)
+                add(c / (np.abs(c).max() + 1e-9) * np.exp(-tt * 1.6), at + 0.45, pan, 0.22)
+
+    # a slow pad and a music-box line in D minor that build towards the finale
+    t = np.arange(n) / sr
+    chords = [(146.83, 174.61, 220.0), (116.54, 146.83, 174.61), (174.61, 220.0, 261.63), (130.81, 164.81, 196.0)]
+    bar = 4.0
+    music = np.zeros(n, np.float32)
+    for b in range(int(seconds / bar) + 1):
+        notes = chords[b % 4]
+        i0, i1 = int(b * bar * sr), min(n, int((b + 1.15) * bar * sr))
+        if i0 >= n:
+            break
+        lt = t[i0:i1] - b * bar
+        env = np.clip(lt / 1.2, 0, 1) * np.clip((bar * 1.15 - lt) / 1.0, 0, 1)
+        pad = sum(np.sin(math.tau * f * d * lt) / h for f in notes for d, h in ((1, 1), (1.004, 1), (2, 3), (0.5, 2)))
+        music[i0:i1] += (pad * env * 0.05).astype(np.float32)
+        for k in range(16):                                          # sixteen plucked notes to the bar
+            at = b * bar + k * bar / 16
+            j = int(at * sr)
+            if j >= n or at < 1.0:
+                continue
+            f = notes[(k * 2 + k // 4) % 3] * (4 if k % 4 == 2 else 2)
+            lt2 = t[:min(n - j, int(0.9 * sr))]
+            music[j:j + len(lt2)] += (np.sin(math.tau * f * lt2) * np.exp(-lt2 * 6) * 0.055).astype(np.float32)
+    echo = int(0.375 * sr)
+    music[echo:] += music[:-echo] * 0.35
+    build = 0.55 + 0.45 * np.clip(t / max(finale, 1), 0, 1) ** 2
+    out += (music * build)[:, None]
+    out *= np.clip((seconds - t) / 2.5, 0, 1)[:, None] * np.clip(t / 0.5, 0, 1)[:, None]
+    return np.tanh(out * 1.3)
+
+
 # ── putting it together ─────────────────────────────────────────────────────
 def run(burj, fountain, seconds, args):
     import __main__
     source = open(__main__.__file__, encoding="utf-8").read()
     scene = Scene(burj, fountain, args.seed)
     editor = Editor(source, seconds, args.font)
-    year = datetime.date.today().year + (datetime.date.today().month >= 7)
-    title_font = Editor._font(args.font, 34)
     finale = max([c[0] for c in burj.cues if c[1] == "finale"] or [seconds])
     dt = 1.0 / args.fps
     total = int(seconds * args.fps)
     ff = None
+    tmp = tempfile.mkdtemp()
+    video = args.out if args.silent else tmp + "/video.mp4"
     if args.preview is None:
         if not shutil.which("ffmpeg"):
             sys.exit("ffmpeg is needed to write the video")
         ff = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
                                "-s", "%dx%d" % (W, H), "-r", str(args.fps), "-i", "-", "-c:v", "libx264",
-                               "-pix_fmt", "yuv420p", "-crf", "17", "-movflags", "+faststart", args.out],
+                               "-pix_fmt", "yuv420p", "-crf", "17", "-movflags", "+faststart", video],
                               stdin=subprocess.PIPE)
     for n in range(total):
         scene.step(dt)
@@ -564,11 +688,6 @@ def run(burj, fountain, seconds, args):
             continue
         canvas = Image.new("RGB", (W, H), tuple(int(v * 255) for v in BG))
         canvas.paste(Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8)), (0, 0))
-        if scene.t > finale + 1:
-            a = min(1.0, (scene.t - finale - 1) / 1.5)
-            text = "HAPPY NEW YEAR  %d" % year
-            ImageDraw.Draw(canvas).text((W / 2, 70), " ".join(text), font=title_font, anchor="mm",
-                                        fill=tuple(int(v * a) for v in (255, 226, 170)))
         editor.draw(canvas, scene.t)
         if last:
             canvas.save("preview.png")
@@ -579,4 +698,12 @@ def run(burj, fountain, seconds, args):
             print("\rrendering %d/%d s" % ((n + 1) // args.fps, seconds), end="", file=sys.stderr)
     ff.stdin.close()
     ff.wait()
+    if not args.silent:
+        audio = soundtrack(seconds, scene.sounds, finale, np.random.default_rng(args.seed))
+        with wave.open(tmp + "/audio.wav", "wb") as wf:
+            wf.setnchannels(2), wf.setsampwidth(2), wf.setframerate(44100)
+            wf.writeframes((audio * 32000).astype(np.int16).tobytes())
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", video, "-i", tmp + "/audio.wav", "-c:v", "copy",
+                        "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", args.out], check=True)
+    shutil.rmtree(tmp, ignore_errors=True)
     print("\nsaved", args.out, file=sys.stderr)
