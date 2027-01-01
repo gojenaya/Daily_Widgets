@@ -24,6 +24,11 @@ from burj_show import ASPECT, GOLD, GREEN, ICE, RED, WHITE, Show, blur, export, 
 BEAT, BAR, LENGTH = 0.5, 2.0, 32.0        # 120 bpm, four beats to the bar, sixteen bars
 DROP, FINALE, LAST = 4.0, 24.0, 30.0      # drums come in, everything fires, the final hit
 ROSE, JADE, VIOLET = (1.0, 0.29, 0.49), (0.27, 0.96, 0.86), (0.7, 0.53, 1.0)
+# The tower's outline, read off an elevation drawing: (from this fraction of the height down, half-width as a
+# fraction of the height). It is a bundle of tubes that stop at different heights, a different set on each side.
+LEFT = ((0.12, 0.011), (0.23, 0.022), (0.34, 0.046), (0.52, 0.063), (0.68, 0.078), (0.81, 0.093))
+RIGHT = ((0.12, 0.011), (0.23, 0.025), (0.43, 0.043), (0.60, 0.057), (0.73, 0.066), (0.855, 0.080))
+BANDS = (0.34, 0.49, 0.68, 0.83, 0.93)    # the darker mechanical floors of the drawing, here bands of light
 
 
 class BeatShow(Show):
@@ -35,8 +40,31 @@ class BeatShow(Show):
         self.fountain = []                 # the simple jets of the base scene are replaced below
         self.sounds = []                   # (time, kind, size) for the soundtrack
         self.trails = []                   # rockets on their way up
+        self._tubes()
         self._jets()
         self._plan()
+
+    def _profile(self, f, unit, max_half):
+        scale = self.span * ASPECT
+        L, R = np.zeros(len(f)), np.zeros(len(f))
+        for table, out in ((LEFT, L), (RIGHT, R)):
+            for start, half in table:
+                out[f >= start] = half * scale
+        foot = f > 0.975                                       # the low podium
+        L[foot], R[foot] = 0.115 * scale, 0.115 * scale
+        return L, R
+
+    def _tubes(self):
+        """Draw the seams between the tubes and the bands across them, as in the drawing."""
+        rows = np.arange(self.top, self.base + 1)
+        f = (rows - self.top) / self.span
+        for table, side in ((LEFT, -1), (RIGHT, 1)):
+            for start, half in table[:-1]:
+                col = self.cx + side * int(round(half * self.span * ASPECT))
+                self.tower[rows[f >= start + 0.02], col] += 0.28
+        for band in BANDS:
+            r = self.top + int(round(band * self.span))
+            self.tower[r] += 0.3 * self.mask[r]
 
     def _led(self):                        # countdown only; no year, no text
         return super()._led() if self.t < self.countdown else (None, 0)

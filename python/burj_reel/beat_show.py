@@ -92,7 +92,7 @@ class BeatScene(Scene):
     def swirl(self, p, col, flip):
         """One puff of a ribbon of sparks that coils around the tower; p runs 0 (base) to 1 (tip)."""
         a = math.tau * 2.5 * p + (math.pi if flip else 0)
-        r = 22 + 135 * (1 - p) ** 0.9
+        r = 16 + 100 * (1 - p) ** 0.9
         n = 12
         self.emit((r * math.cos(a), p * self.top, r * math.sin(a)), self.rng.normal(0, 7, (n, 3)),
                   self.rng.uniform(0.9, 2.2, n), col, 2.0, 0.2, 1.0)

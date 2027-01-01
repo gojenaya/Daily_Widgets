@@ -77,6 +77,13 @@ class Show:
         self.banner = "H A P P Y   N E W   Y E A R   " + " ".join(self.year)
         self._build()
 
+    def _profile(self, f, unit, max_half):
+        """Half-widths (left, right) in columns for each row of the tower; f runs 0 at the tip to 1 at the ground."""
+        nl = (f[:, None] >= np.linspace(0.14, 0.90, 9)[None]).sum(1)      # setbacks are staggered
+        nr = (f[:, None] >= np.linspace(0.18, 0.94, 9)[None]).sum(1)      # side to side, like the tower
+        podium = np.where(f > 0.985, 0.45, np.where(f > 0.965, 0.2, 0.0)) * max_half
+        return nl * unit + podium, nr * unit + podium
+
     # ── the fixed scene ─────────────────────────────────────────────────────
     def _build(self):
         w, h = self.w, self.h
@@ -90,13 +97,11 @@ class Show:
 
         rows = np.arange(top, base + 1)
         f = (rows - top) / span
-        nl = (f[:, None] >= np.linspace(0.14, 0.90, 9)[None]).sum(1)      # setbacks are staggered
-        nr = (f[:, None] >= np.linspace(0.18, 0.94, 9)[None]).sum(1)      # side to side, like the tower
-        podium = np.where(f > 0.985, 0.45, np.where(f > 0.965, 0.2, 0.0)) * max_half
+        L, R = self._profile(f, unit, max_half)
         self.left = np.full(h, cx)
         self.right = np.full(h, cx)
-        self.left[rows] = cx - np.round(nl * unit + podium).astype(int)
-        self.right[rows] = cx + np.round(nr * unit + podium).astype(int)
+        self.left[rows] = cx - np.round(L).astype(int)
+        self.right[rows] = cx + np.round(R).astype(int)
 
         yy, xx = np.mgrid[0:h, 0:w]
         lf, rt = self.left[:, None], self.right[:, None]

@@ -25,7 +25,15 @@ W, H = 1080, 1920            # the finished video
 SH = 1180                    # height of the scene; the editor sits below it
 HORIZON = 640                # screen row of the horizon
 FOCAL, CAM_DIST, CAM_H = 1250.0, 1500.0, 250.0
-BODY, STEPS = 600.0, 8       # each wing steps back eight times below this height; the spire goes on
+BODY = 637.0                 # the wings end here; above is the core, then the needle
+# Each wing's reach at each height, read off an elevation drawing: (below this height, reach as seen from the
+# front), for the wing facing us, the one to the right and the one to the left. They stop at different heights.
+WING_STEPS = (
+    ((600, 20), (510, 37), (365, 50), (245, 60), (140, 71)),
+    ((637, 24), (472, 41), (331, 54), (223, 63), (120, 76)),
+    ((637, 21), (546, 44), (397, 60), (265, 74), (157, 88)),
+)
+BANDS = (546, 422, 265, 141, 58)   # mechanical floors: bands of brighter light
 ARC_R, RING_X, RING_R = 330.0, 400.0, 55.0   # the fountain's arc and the ring at each end
 WATER_GAIN = 0.10             # how brightly the fountain is lit
 REFLECT = 1.0                 # how strongly the lake mirrors the scene
@@ -134,51 +142,58 @@ class Scene:
         self.sky = np.repeat(self.sky[:, None, :], W, 1).astype(np.float32)
         self.sky[HORIZON:] = self.sky[np.clip(HORIZON - 1 - np.arange(SH - HORIZON), 0, None)] * 0.45 + np.array([0.004, 0.008, 0.02])   # the lake mirrors the sky
 
-    # the tower: a core with three wings 120 degrees apart. Each wing steps back eight times, and the
-    # wings take turns, so the shoulders climb around the building in a spiral until only the core is left.
+    # the tower: a slim core with three wings 120 degrees apart. Each wing is a stack of tubes that stop at
+    # different heights, so the shoulders climb around the building until only the core and the needle are left.
     def _wing_len(self, y, k):
-        j = np.floor(y / BODY * STEPS + k / 3)
-        return np.where(j >= STEPS, 0.0, 24 + 104 * (1 - j / STEPS))
+        reach = 0.0
+        for below, r in WING_STEPS[k]:
+            if y < below:
+                reach = r
+        return reach / (1.0 if k == 0 else 0.87)                     # the side wings are seen at an angle
 
     def _tower(self, rng):
         pts, nrm, glow, terraces = [], [], [], []
+
+        def add(xz, n, g, y):
+            pts.append((xz[0], xz[1], y)), nrm.append((n[0], n[1]))
+            glow.append(g * (2.0 if min(abs(y - b) for b in BANDS) < 3 else 1.0))
+
         for k in range(3):
             a = math.radians(-90 + 120 * k)
             d, p = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
             for y in np.arange(0, BODY, 2.4):
-                L, wv = float(self._wing_len(y, k)), 21 - 7 * y / BODY
+                L, wv = self._wing_len(y, k), 9 + 4 * (1 - y / BODY)
                 if L <= 0:
                     continue
-                for s in (-1, 1):                                   # the two long faces, as vertical fins of light
-                    for r in np.linspace(wv * 0.6, L - wv * 0.5, 7):
-                        pts.append((*(d * r + p * s * wv), y)), nrm.append(tuple(p * s)), glow.append(1.0)
-                for b in np.linspace(-1.2, 1.2, 6):                  # the rounded nose
-                    n = d * math.cos(b) + p * math.sin(b)
-                    pts.append((*(d * (L - wv) + n * wv), y)), nrm.append(tuple(n)), glow.append(1.3)
-            for j in range(1, STEPS + 1):                            # each setback: a lit roof, and a firing position
-                y = (j - k / 3) / STEPS * BODY
-                lo, hi, wv = float(self._wing_len(y + 1, k)), float(self._wing_len(y - 1, k)), 21 - 7 * y / BODY
-                for r in np.arange(max(lo - wv, 6), hi, 3.5):
-                    for u in np.arange(-wv, wv + 0.1, 3.5):
-                        pts.append((*(d * r + p * u), y)), nrm.append((0.0, -1.0)), glow.append(2.6)
-                terraces.append((y, *(d * hi), *d, k, j))
-        for y in np.arange(0, self.top, 2.4):                        # the core, then the spire
-            r = 20 if y < BODY else (20 - 13 * (y - BODY) / 80 if y < BODY + 80 else 7 * (1 - (y - BODY - 80) / (self.top - BODY - 80)) + 0.8)
-            for a in np.linspace(0, math.tau, 10 if y < BODY + 80 else 5, endpoint=False):
-                pts.append((r * math.cos(a), r * math.sin(a), y)), nrm.append((math.cos(a), math.sin(a)))
-                glow.append(0.8 if y < BODY else 1.6)
-        for i, y in enumerate(np.arange(BODY + 12, self.top, 20)):   # firing positions all the way up the spire
+                for s in (-1, 1):                                    # the long faces: vertical fins of light
+                    for r in np.arange(6, L - 1, 6.0):
+                        add(d * r + p * s * wv, p * s, 1.0, y)
+                    add(d * L + p * s * wv, d * 0.7 + p * s * 0.7, 2.0, y)       # the corner of the tube
+                for u in (-0.4, 0.4):
+                    add(d * L + p * u * wv, d, 1.2, y)               # its flat end
+            for below, _ in WING_STEPS[k]:                           # each setback: a lit roof and a firing position
+                lo, hi, wv = self._wing_len(below + 1, k), self._wing_len(below - 1, k), 9 + 4 * (1 - below / BODY)
+                for r in np.arange(max(lo, 6), hi + 0.1, 3.0):
+                    for u in np.arange(-wv, wv + 0.1, 3.0):
+                        add(d * r + p * u, (0.0, -1.0), 2.4, below)
+                terraces.append((below, *(d * hi), *d, k, 0))
+        needle = 729.0
+        for y in np.arange(0, self.top, 2.4):                        # the core, then the needle
+            r = 9.0 if y < needle else 3.2 * (1 - (y - needle) / (self.top - needle)) + 0.6
+            for a in np.linspace(0, math.tau, 8 if y < needle else 4, endpoint=False):
+                add((r * math.cos(a), r * math.sin(a)), (math.cos(a), math.sin(a)), 0.9 if y < BODY else 1.7, y)
+        for y in np.arange(BODY + 14, self.top, 19):                 # firing positions all the way up the spire
             for k in range(3):
                 a = math.radians(-90 + 120 * k)
-                terraces.append((y, 0.0, 0.0, math.cos(a), math.sin(a), k, STEPS + 1 + i))
+                terraces.append((y, 0.0, 0.0, math.cos(a), math.sin(a), k, 0))
         pts, nrm = np.array(pts, np.float32), np.array(nrm, np.float32)
         self.tw = np.stack([pts[:, 0], pts[:, 2], pts[:, 1]], 1)     # -> x, y (up), z
         self.tw_n = nrm
         self.tw_rand = rng.random(len(pts)).astype(np.float32)
-        band = (np.round(pts[:, 2] / 2.4) % 10 == 0) * 0.5           # brighter mechanical floors
-        self.tw_base = ((0.55 + 0.45 * self.tw_rand + band) * np.array(glow)).astype(np.float32)
+        self.tw_base = ((0.6 + 0.4 * self.tw_rand) * np.array(glow)).astype(np.float32)
         terraces.sort()
         self.terraces = np.array(terraces, np.float32)               # y, x, z, dx, dz, wing, tier
+        self.terraces[:, 6] = np.arange(len(terraces))
 
     def _city(self, rng):
         pts, nrm, col = [], [], []
@@ -449,7 +464,7 @@ class Scene:
             xs, ys, cs = [], [], []
             sx, sy, ds, c, s = self.project(self.tw, mirror)
             facing = np.clip(-(self.tw_n[:, 0] * s + self.tw_n[:, 1] * c) * 0.9 + 0.35, 0.12, 1)   # faces turned to us are brighter
-            xs.append(sx), ys.append(sy), cs.append((b * facing * ds * 0.58 * gain)[:, None] * self.tint)
+            xs.append(sx), ys.append(sy), cs.append((b * facing * ds * 0.75 * gain)[:, None] * self.tint)
             sx, sy, ds, c, s = self.project(self.city, mirror)
             facing = np.clip(-(self.city_n[:, 0] * s + self.city_n[:, 1] * c), 0, 1) * 0.9 + 0.1
             xs.append(sx), ys.append(sy), cs.append(self.city_col * (facing * np.minimum(ds, 3) * 0.32 * gain)[:, None])
