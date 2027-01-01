@@ -51,6 +51,8 @@ def blur(a, passes=1):
 
 
 class Show:
+    HORIZON_F, TOP_F = 0.86, 0.13     # where the waterline and the spire's tip sit, as fractions of the height
+
     def __init__(self, w, h, countdown=3, seed=None):
         self.w, self.h = w, h
         self.rng = np.random.default_rng(seed)
@@ -66,6 +68,7 @@ class Show:
         self.next_shell = countdown + 1.0
         self.rockets = []
         self.strobe_until = 0.0
+        self.pulse = 1.0                                  # extra facade brightness, for beats
         self.tint = np.array(ICE)
         self.tint_to = np.array(ICE)
         now = datetime.date.today()
@@ -78,8 +81,8 @@ class Show:
         w, h = self.w, self.h
         rng = np.random.default_rng(2027)                 # same skyline every run
         self.cx = cx = w // 2
-        self.horizon = hz = int(h * 0.86)
-        self.top, self.base = top, base = int(h * 0.13), hz - 1
+        self.horizon = hz = int(h * self.HORIZON_F)
+        self.top, self.base = top, base = int(h * self.TOP_F), hz - 1
         self.span = span = base - top
         max_half = min(span * 0.085 * ASPECT, w * 0.16)
         unit = max_half / 9
@@ -246,6 +249,12 @@ class Show:
         self.smoke[0] = self.smoke[:, :2] = self.smoke[:, -2:] = 0               # the blur wraps; keep edges clean
         self.smoke[:-1] = self.smoke[:-1] * 0.93 + self.smoke[1:] * 0.07       # smoke drifts up
         self.tint += (self.tint_to - self.tint) * min(1, dt * 3)
+        self._direct(dt)
+        self._simulate(dt)
+
+    def _direct(self, dt):
+        """Decide what fires now. Subclasses replace this with their own show."""
+        t, rng, w, h = self.t, self.rng, self.w, self.h
         if t < self.countdown:
             return
 
@@ -273,6 +282,8 @@ class Show:
                 self.burst(k[0], k[1], k[3], ("sphere", "ring")[int(rng.integers(2))], 0.65)
         self.rockets = [k for k in self.rockets if k[2] < -1.5]
 
+    def _simulate(self, dt):
+        rng, w = self.rng, self.w
         P = self.P
         if len(P):
             tr = P[(P[:, TRAIL] > 0) & (rng.random(len(P)) < 0.22)]             # glitter shed by comets
@@ -344,7 +355,7 @@ class Show:
 
         # the tower: LED wave up the facade, lit by the pyro around it
         wave = 0.5 + 0.5 * np.sin(self.fmap * 10 - t * 3)
-        facade = self.tower * (0.75 + 0.75 * wave)
+        facade = self.tower * (0.75 + 0.75 * wave) * self.pulse
         led, pulse = self._led()
         if led is not None:
             facade = facade * 0.3 + led * pulse * 1.2
@@ -372,7 +383,11 @@ class Show:
         fade = (0.55 * np.exp(-k * 0.05) * (0.78 + 0.22 * np.sin(k * 1.7 - t * 4)))[:, None, None]
         img[hz:] = img[src[:, None], cols] * fade + np.array([0.0, 0.008, 0.02])
 
+        self._foreground(img)
         return 1 - np.exp(-img * 1.1)                                 # soft tone mapping
+
+    def _foreground(self, img):
+        """Hook for subclasses: add light in front of everything else."""
 
     # ── image -> characters ─────────────────────────────────────────────────
     def ascii(self):
@@ -398,11 +413,11 @@ class Show:
 
 
 # ── terminal playback ───────────────────────────────────────────────────────
-def play(args):
+def play(args, make=Show):
     if os.name == "nt":
         os.system("")
     size = shutil.get_terminal_size((100, 50))
-    show = Show(max(50, args.cols or size.columns), max(24, args.rows or size.lines - 1), args.countdown, args.seed)
+    show = make(max(50, args.cols or size.columns), max(24, args.rows or size.lines - 1), args.countdown, args.seed)
     dt = 1.0 / args.fps
     sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
     try:
@@ -440,7 +455,7 @@ def play(args):
 
 
 # ── export a video ──────────────────────────────────────────────────────────
-def export(args):
+def export(args, make=Show):
     try:
         from PIL import Image, ImageDraw, ImageFilter, ImageFont
     except ImportError:
@@ -471,7 +486,7 @@ def export(args):
         ImageDraw.Draw(im).text((cw / 2, ch / 2), c, fill=255, font=font, anchor="mm")
         atlas[i] = np.asarray(im, np.float32) / 255
 
-    show = Show(cols, rows, args.countdown, args.seed)
+    show = make(cols, rows, args.countdown, args.seed)
     W, H = cols * cw, rows * ch
     total = int((args.seconds or 30) * args.fps)
     ff = subprocess.Popen(
@@ -498,6 +513,7 @@ def export(args):
     ff.stdin.close()
     ff.wait()
     print("\nsaved", args.export, file=sys.stderr)
+    return show
 
 
 def main():
