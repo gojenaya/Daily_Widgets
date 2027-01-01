@@ -99,6 +99,38 @@ class BeatScene(Scene):
         self.emit((0, y, 0), vel, self.rng.uniform(1.1, 1.6, n), col, 1.6, 0.15, 1.0, 0.2)
         self.sounds.append((self.t, "pop", 0.8))
 
+    def burst(self, pos, col, kind="peony", size=1.0):
+        rng = self.rng
+        if kind == "palm":                                       # a few thick arms that arch over and droop
+            for _ in range(10):
+                d = rng.normal(size=3)
+                d[1] = abs(d[1]) * 0.6 + 0.25
+                d /= np.linalg.norm(d)
+                sp = np.repeat(np.linspace(0.35, 1.0, 14), 3) * 215 * size
+                self.emit(pos, d * sp[:, None] + rng.normal(0, 4, (42, 3)), rng.uniform(1.8, 2.5, 42), col, 1.3, 1.3, 1.2, 1.0)
+            self.emit(pos, (0, 0, 0), 0.16, (1, 0.95, 0.85), 0, 0, 9 * size)
+            return self.sounds.append((self.t, "boom", size))
+        if kind == "glitter":                                    # a cloud of sparks that keeps twinkling
+            for j in range(12):
+                self.at(self.t + j * 0.1, self._twinkle, pos, 150 * size * (0.45 + 0.05 * j), col)
+            return self.sounds.append((self.t, "crackle", size))
+        super().burst(pos, col, kind, size)
+
+    def _twinkle(self, pos, radius, col):
+        n = 70
+        d = self.rng.normal(size=(n, 3))
+        d *= (radius * self.rng.random(n) ** (1 / 3) / np.linalg.norm(d, axis=1))[:, None]
+        for tint, part in ((WHITE, d[::2]), (col, d[1::2])):
+            for p in part:
+                self.emit(pos + p, (0, -8, 0), float(self.rng.uniform(0.1, 0.22)), tint, 0, 0, 3.0)
+
+    def mine(self, x, z, col, size=1.0):
+        """A column of sparks thrown straight up from the lake."""
+        n = 90
+        vel = np.stack([self.rng.normal(0, 14, n), self.rng.uniform(120, 420, n) * size, self.rng.normal(0, 14, n)], 1)
+        self.emit((x, 0, z), vel, self.rng.uniform(0.9, 1.6, n), col, 1.5, 1.2, 1.0, 1.0)
+        self.sounds.append((self.t, "pop", 0.9))
+
     def shell(self, when, pos, col, kind="peony", size=1.5):
         """A rocket that leaves early so that it breaks exactly at `when`."""
         rise = 0.75
@@ -149,30 +181,41 @@ class BeatScene(Scene):
         self.at(16, setattr, self, "strobe_until", 19.6)
         for b in range(4):
             sky(16 + b * 2 * BEAT, 2.1, GOLD, "willow")
-        # bars 11-12: the crown: a fan from the spire and a ring around it on every beat
-        self.at(20, self.colour, GREEN)
-        for b in range(8):
-            self.at(20 + b * BEAT, self.crown, GREEN if b % 2 == 0 else GOLD)
-            self.at(20 + b * BEAT, self.halo, self.top - 30 - (b % 2) * 130, WHITE if b % 2 == 0 else JADE, 1.0 + (b % 2) * 0.4)
-            sky(20 + b * BEAT + BEAT / 2, 1.4)
-        # bars 13-15: the finale, everything on every beat
+        # bars 11-12: the classic. Red comets fly off the terraces in turn, climbing the tower twice
+        self.at(20, self.colour, RED)
+        for p in range(2):
+            for i, ter in enumerate(self.terraces):
+                self.at(20 + p * BAR + 1.8 * i / len(self.terraces), self.comet, ter, 38, 340, RED, 1.4, 9)
+            for e in range(8):
+                self.at(20 + p * BAR + e * BEAT / 2, self.sounds.append, (20 + p * BAR + e * BEAT / 2, "pop", 0.6))
+        for b in range(1, 8, 2):
+            sky(20 + b * BEAT, 1.5, (JADE, GOLD, ICE, GREEN)[b // 2], "ring")
+        # bars 13-15: the finale, with new fireworks: fans sweeping up and down the tower, mines off the lake,
+        # palms on the beats and glitter between them
         self.at(FINALE, setattr, self, "strobe_until", LAST)
         for b in range(12):
             t = FINALE + b * BEAT
             self.at(t, self.colour, PALETTE[b % 6])
-            self.at(t, self.tree, GOLD if b % 2 == 0 else WHITE)
-            if b % 2 == 0:
+            for e in range(2):
+                q = b * 2 + e
+                elev = 12 + 13 * (q % 6 if (q // 6) % 2 == 0 else 5 - q % 6)       # the fan waves up, then down
+                self.at(t + e * BEAT / 2, self.volley, self.terraces[::2], GOLD if q % 2 == 0 else WHITE, elev, 280, 2)
+            for side in (-1, 1):
+                self.at(t, self.mine, side * (120 if b % 2 == 0 else 230), -250, PALETTE[(b + 2) % 6], 1.0 + 0.3 * (b % 2))
+            a, r = rng.uniform(0, math.tau), rng.uniform(180, 320)
+            pos = (r * math.cos(a), rng.uniform(520, 900), r * math.sin(a) * 0.6)
+            self.shell(t, pos, PALETTE[(b + 4) % 6] if b % 3 else GOLD, "palm", 1.6)
+            self.shell(t + BEAT / 2, (-pos[0], rng.uniform(480, 900), pos[2]), PALETTE[(b + 1) % 6], "glitter", 1.3)
+            if b % 4 == 0:
                 self.at(t, self.crown, PALETTE[(b + 1) % 6])
-            self.at(t, self.halo, 120 + (b % 4) * 170, PALETTE[(b + 3) % 6], 1.3)
-            sky(t, 1.8), sky(t + BEAT / 2, 1.5)
-        # bar 16: one last hit, then gold willows hanging in the quiet
+        # bar 16: one last hit, then palms and glitter hanging in the quiet
         self.at(LAST, self.colour, GOLD)
         self.at(LAST, self.tree, WHITE)
         self.at(LAST, self.crown, GOLD)
-        for x in (-330, -170, 0, 170, 330):
-            self.shell(LAST, (x, 880 - abs(x) * 0.9, 60), GOLD, "willow", 2.4)
-        for y in (150, 400, self.top - 30):
-            self.at(LAST, self.halo, y, WHITE, 1.5)
+        for x in (-320, -160, 160, 320):
+            self.shell(LAST, (x, 900 - abs(x) * 0.9, 60), GOLD, "palm", 2.2)
+            self.at(LAST, self.mine, x * 0.7, -250, WHITE, 1.4)
+        self.shell(LAST, (0, 960, 0), WHITE, "glitter", 2.2)
 
 
 def main():
