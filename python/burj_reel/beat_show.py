@@ -47,7 +47,8 @@ class BeatScene(Scene):
 
     # the fountain dances a different figure in each section (see burj_beat.dance)
     def jets(self):
-        return dance(self.t, self.arc, len(self.noz_i))
+        v, lean, tint = dance(self.t, self.arc, len(self.noz_i))
+        return v * 1.3, lean, tint                              # a third faster off the nozzle: two thirds higher
 
     def step(self, dt):
         t = self.t + dt

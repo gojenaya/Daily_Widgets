@@ -77,7 +77,7 @@ def dance(t, arc, n):
 class BeatShow(Show):
     HORIZON_F, TOP_F = 0.72, 0.09          # leave a deep lake for the fountain
     REFLECT = 0.4                          # a hint of reflection, so the fountain reads clearly
-    LED_SIZES = (2, 1)                     # small countdown digits
+    LED_SIZES = (3, 2, 1)                  # small countdown digits
     PYRO_ON_TOWER = 0.3                    # the tower keeps its own lights behind the fireworks
     SPARKLE = 0.035
 
@@ -159,10 +159,10 @@ class BeatShow(Show):
         near = np.clip((1 / depth - 1 / 1160) / (1 / 1000 - 1 / 1160), -0.2, 1.2)
         foot = hz + (h - hz) * (0.30 + 0.20 * near)
         cols = np.rint(self.cx + D[:, 0] * kx / depth).astype(int)
-        rise = D[:, 1] * kx / ASPECT / depth * 1.5             # drawn taller than life, so the figures read
+        rise = D[:, 1] * kx / ASPECT / depth * 2.5             # drawn taller than life, so the figures read
         ok = (cols >= 0) & (cols < w)
         crest = 0.55 + 1.0 * np.clip(1 - np.abs(D[:, 4]) / 50, 0, 1)                    # crests catch the light
-        lit = D[:, 6:9] * (0.045 * (0.8 + 0.5 * near) * crest)[:, None]
+        lit = D[:, 6:9] * (0.06 * (0.8 + 0.5 * near) * crest)[:, None]
         rows = np.clip(np.rint(foot - rise).astype(int), 0, h - 1)
         np.add.at(wet, (rows[ok], cols[ok]), lit[ok])
         rows = np.clip(np.rint(foot + rise * 0.5).astype(int), 0, h - 1)                # and its mirror in the lake
@@ -469,7 +469,7 @@ def main():
     ap.add_argument("--export", metavar="FILE.mp4", help="render the video with sound (needs Pillow + ffmpeg)")
     ap.add_argument("--silent", action="store_true", help="export without the soundtrack")
     ap.add_argument("--fps", type=int, default=24)
-    ap.add_argument("--cols", type=int, help="width in characters (default: terminal width, or 135 for export)")
+    ap.add_argument("--cols", type=int, help="width in characters (default: terminal width, or 180 for export)")
     ap.add_argument("--rows", type=int, help="height in characters (terminal playback only)")
     ap.add_argument("--size", default="1080x1920", help="video size for --export")
     ap.add_argument("--font", help="monospace .ttf to use for --export")
@@ -478,6 +478,7 @@ def main():
     args.countdown, args.seconds = int(DROP), LENGTH
     if not args.export:
         return play(args, BeatShow)
+    args.cols = args.cols or 180                               # small characters, for a finer picture
     out, tmp = args.export, tempfile.mkdtemp()
     if not args.silent:
         args.export = os.path.join(tmp, "video.mp4")
