@@ -24,9 +24,10 @@ from PIL import Image
 
 import dubai
 
-dubai.SH, dubai.HORIZON, dubai.FOCAL = 1920, 940, 1700.0      # fill the whole frame
+dubai.SH, dubai.HORIZON, dubai.FOCAL = 1920, 1010, 1700.0      # fill the whole frame
 dubai.ARC_R, dubai.RING_X, dubai.RING_R = 250.0, 292.0, 40.0  # and keep the fountain inside it
 dubai.WATER_GAIN = 0.19
+dubai.REFLECT = 0.4                                           # only a hint of reflection in the lake
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from burj_beat import BAR, BEAT, DROP, FINALE, LAST, LENGTH, soundtrack  # noqa: E402
 from dubai import BODY, GOLD, Burj, Fountain, Scene, rgb  # noqa: E402

@@ -28,6 +28,7 @@ ROSE, JADE, VIOLET = (1.0, 0.29, 0.49), (0.27, 0.96, 0.86), (0.7, 0.53, 1.0)
 
 class BeatShow(Show):
     HORIZON_F, TOP_F = 0.72, 0.09          # leave a deep lake for the fountain
+    REFLECT = 0.4                          # a hint of reflection, so the fountain reads clearly
 
     def __init__(self, w, h, countdown=4, seed=None):
         super().__init__(w, h, DROP, 7 if seed is None else seed)
@@ -115,7 +116,7 @@ class BeatShow(Show):
         rows = np.clip(np.rint(foot - rise).astype(int), 0, h - 1)
         np.add.at(wet, (rows[ok], cols[ok]), lit[ok])
         rows = np.clip(np.rint(foot + rise * 0.5).astype(int), 0, h - 1)                # and its mirror in the lake
-        np.add.at(wet, (rows[ok], cols[ok]), lit[ok] * 0.3)
+        np.add.at(wet, (rows[ok], cols[ok]), lit[ok] * 0.12)
         img += np.minimum(wet, 1.1) + blur(wet) * 0.12
 
     # ── firing, with a sound logged for each ────────────────────────────────

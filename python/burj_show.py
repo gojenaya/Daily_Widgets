@@ -52,6 +52,7 @@ def blur(a, passes=1):
 
 class Show:
     HORIZON_F, TOP_F = 0.86, 0.13     # where the waterline and the spire's tip sit, as fractions of the height
+    REFLECT = 1.0                     # how strongly the lake mirrors the scene
 
     def __init__(self, w, h, countdown=3, seed=None):
         self.w, self.h = w, h
@@ -380,7 +381,7 @@ class Show:
         k = np.arange(h - hz)
         src = np.clip(hz - 1 - (k * 2.4).astype(int), 0, hz - 1)
         cols = (np.arange(w)[None] + np.round(np.sin(k * 0.9 + t * 3) * (1 + k * 0.12)).astype(int)[:, None]) % w
-        fade = (0.55 * np.exp(-k * 0.05) * (0.78 + 0.22 * np.sin(k * 1.7 - t * 4)))[:, None, None]
+        fade = (0.55 * self.REFLECT * np.exp(-k * 0.05) * (0.78 + 0.22 * np.sin(k * 1.7 - t * 4)))[:, None, None]
         img[hz:] = img[src[:, None], cols] * fade + np.array([0.0, 0.008, 0.02])
 
         self._foreground(img)

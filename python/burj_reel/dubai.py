@@ -28,6 +28,7 @@ FOCAL, CAM_DIST, CAM_H = 1250.0, 1500.0, 250.0
 BODY, STEPS = 600.0, 8       # each wing steps back eight times below this height; the spire goes on
 ARC_R, RING_X, RING_R = 330.0, 400.0, 55.0   # the fountain's arc and the ring at each end
 WATER_GAIN = 0.10             # how brightly the fountain is lit
+REFLECT = 1.0                 # how strongly the lake mirrors the scene
 G_SPARK, G_WATER = 90.0, 60.0
 BG = np.array([4, 6, 14], np.float32) / 255
 
@@ -487,7 +488,7 @@ class Scene:
         i, frac = int(f), f - int(f)
         g = np.repeat(self.glitter[i] * (1 - frac) + self.glitter[(i + 1) % 6] * frac, 7, 1)[:, :W]
         glint = (np.clip((g - 0.56) * 7, 0, 1) * 3.0 + 0.25)[..., None]
-        water = (mirror * 0.55 + wide * 1.1) * glint * ripple
+        water = (mirror * 0.55 + wide * 1.1) * glint * ripple * (REFLECT * np.exp(-d * (1 - REFLECT) * 4))[:, None, None]
 
         img = self.sky.copy()
         ys, xs, ph, sp = self.stars
